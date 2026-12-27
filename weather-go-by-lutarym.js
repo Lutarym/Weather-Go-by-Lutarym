@@ -1,6 +1,6 @@
 /**
  * weather-go-by-lutarym.js
- * Version 1.6.1
+ * Version 1.7.0
  * Lovelace Custom Card for Home Assistant: "is the weather right for X?"
  *
  * Fetches an hourly forecast from Open-Meteo (DWD ICON, no API key) for the
@@ -2480,6 +2480,17 @@ class Person3D {
         v = off.map((o, i) => (v[i] - w * (v[i] + w * o) * dt) * e);
         off = o2;
         out = raw.map((r, i) => r + off[i]);
+        if (k === 'hand' || k === 'hand2') {
+          // No hand is faster than this, seen from its shoulder.
+          const s = next.shoulder.out.map((q2, i) => q2 - M.shoulder.out[i]);
+          const go = out.map((o, i) => o - m.out[i] - (s[i] || 0));
+          const len = Math.hypot(...go);
+          const most = 270 * dt;
+          if (len > most) {
+            out = go.map((g, i) => m.out[i] + (s[i] || 0) + g * (most / len));
+            off = out.map((o, i) => o - raw[i]);
+          }
+        }
       }
       next[k] = { raw, raw0: m ? m.raw : raw, dt, off, v, out };
       now[k] = out;
@@ -2633,6 +2644,21 @@ class Person3D {
       let d = r.length();
       if (d < 1e-3) { r.copy(fw); d = 1; }
       r.multiplyScalar(1 / d);
+      // An arm swings round, it does not jump to the other side of the body.
+      const old = !BODY.snap && this._aim && this._aim[s];
+      if (old) {
+        const c = clamp(r.dot(old.r), -1, 1);
+        const turn = Math.acos(c);
+        const most = BODY.dt * 17;
+        if (turn > most) {
+          const side = r.clone().addScaledVector(old.r, -c);
+          if (side.length() < 1e-3) side.set(old.r.z, 0, -old.r.x);
+          side.normalize();
+          r.copy(old.r).multiplyScalar(Math.cos(most)).addScaledVector(side, Math.sin(most));
+        }
+        d = clamp(d, old.d - BODY.dt * 260, old.d + BODY.dt * 260);
+      }
+      (this._aim || (this._aim = {}))[s] = { r: r.clone(), d };
       const give = clamp((d - 21) * 0.4, 0, 2.6);
       shoulder.addScaledVector(r, give);
       hand.copy(shoulder).addScaledVector(r, clamp(d - give, 7, 26.8));
@@ -4471,12 +4497,15 @@ class WalkScene3D {
       { len: 400, v: 1.05, rise: -30 },
       { ev: 'bench', dur: WK.BENCH_T0 + 11.4 },
       { len: 320, v: 1 },
+      { ev: 'balloon', dur: 11.4 },
+      { len: 320, v: 1 },
       { ev: 'selfie', dur: WK.SELFIE_T0 + 5.7 },
       { len: 640, v: 1 },
       { ev: 'beach', dur: WK.BEACH_T0 + 15.9 },
-      { len: 640, v: 1 },
+      { len: 640, v: 1, gum: true },
     ];
     this.GAG = { wind: 12.5, rain: 12, cold: 11, hot: 11 };
+    this.ACT = { wind: 'poppins', rain: 'shower', cold: 'snowball', hot: 'eggbald' };
     this.DINO = {
       x: [[0, -330], [1.6, -150, 1], [2.6, -115, 1], [6.9, -82], [7.5, -68, 1], [8.3, -68], [9.6, -46, 1], [10.55, -46], [12.8, -380, 1]],
       size: [[0, 1], [8.4, 1], [9.6, 0.4, 1], [10.55, 0.4], [12.8, 0.45, 1]],
@@ -4495,6 +4524,10 @@ class WalkScene3D {
       beach: {
         z: [[0, WK.ZM], [0.8, WK.ZM], [S, -88, 1], [S + 12.7, -88], [S + 13.5, -88], [S + 15.1, WK.ZM, 1]],
         yaw: [[0, 0], [0.8, 90, 1], [S + 12.7, 90], [S + 13.5, -90, 1], [S + 15.1, -90], [S + 15.9, 0, 1]],
+      },
+      balloon: {
+        z: [[0, WK.ZM]],
+        yaw: [[0, 0], [0.7, -35, 1], [10.6, -35], [11.3, 0, 1]],
       },
       selfie: {
         z: [[0, WK.ZM]],
@@ -4602,6 +4635,9 @@ class WalkScene3D {
     this.cz = WK.ZM;
     this.cyaw = 0;
     this.localSpeed = 0;
+    this.lang = 'en';
+    this.acts = new Acts3D(this);
+    this.extras = new Extras3D(this, { z: -80, r: 230 });
   }
 
   /** Adds an object to the world at x (and its copies one round away). */
@@ -4845,6 +4881,8 @@ class WalkScene3D {
     BODY.dt = dt;
     this.pace += (this.paceTarget - this.pace) * Math.min(1, dt * 1.5);
     this.plan(dt, this.pace);
+    this.extras.step(dt, !!this.ev);
+    this.gumOn = !!this._seg(this.s).gum && !this.ev;
     this.update(dt);
     const W = this.world;
     W.step(dt, this._frame(), V3(70, 32, 325));
@@ -4884,7 +4922,8 @@ class WalkScene3D {
         hi = lerp(hi, Math.max(hi, ...hs), w);
       }
     }
-    return { x: mid.x, z: mid.z, y: c.y + 50, lz: lerp(WK.ZM, this.cz, 0.45), lo, hi };
+    const k = this.duoView || 0;
+    return { x: mid.x, z: mid.z, y: c.y + 50 + 26 * k, lz: lerp(WK.ZM, this.cz, 0.45), lo: lo - 66 * k, hi: hi + 66 * k };
   }
 
   resize(w, h) { this.world.resize(w, h); }
@@ -4912,11 +4951,7 @@ class WalkScene3D {
     let reason = standing ? moodReason(this.mood) : null;
     // In snow they huddle together instead of fighting over the umbrella.
     if (reason && look.snow) reason = 'cold';
-    if (reason && this.GAG[reason]) {
-      if (this.gag !== reason) { this.gag = reason; this.gagT = 0; }
-      this.gagT += dt;
-      if (this.gagT >= this.GAG[reason]) this.gagT -= this.GAG[reason];
-    } else { this.gag = null; this.gagT = 0; }
+    gagStep(this, reason, dt);
     const gag = this.gag;
     const gt = this.gagT;
 
@@ -5266,7 +5301,7 @@ class WalkScene3D {
 
     // Rain: the gentleman and the puddle.
     let umb = null;
-    let soaked = 0;
+    let soaked = gag === 'rain2' ? 1 : 0;
     this.puddle.visible = gag === 'rain';
     if (gag === 'rain') {
       hold = false;
@@ -5311,7 +5346,7 @@ class WalkScene3D {
       if (gt < 7) this.splashed = false;
       const pa = this.man.toWorld([-12, 0], HIP_W + 2);
       this.puddle.position.set(pa.x, this.world.heightAt(pa.x, pa.z) + 0.5, pa.z);
-    } else if (look.rain > 0 && !look.snow && ev !== 'bench' && ev !== 'trip' && ev !== 'dino' && ev !== 'beach') {
+    } else if (look.rain > 0 && !look.snow && ev !== 'bench' && ev !== 'trip' && ev !== 'dino' && ev !== 'beach' && ev !== 'balloon' && !(gag && gag.endsWith('2'))) {
       // Light rain on the way: he holds the umbrella over both of them,
       // she holds on to his arm.
       const hand = [M.shoulder[0] + 7, M.shoulder[1] + 3];
@@ -5433,6 +5468,16 @@ class WalkScene3D {
     this.tongue.visible = tongue;
     if (tongue) this.tongue.rotation.set(Math.sin(t * 9) * 0.5, 0, -0.6);
 
+    // ---------- second comedies, balloons, chewing gum ----------
+    const duo = this.acts.duo(this, gag, gt, ev, et, dt, M, F, XM, XF);
+    this.duoView = duo ? duo.view : 0;
+    if (duo) {
+      if (gag || ev) hold = false;
+      if (duo.m) mouthM = duo.m;
+      if (duo.f) mouthF = duo.f;
+      this.man.toupee.visible = duo.toupee && !duo.bare;
+    }
+
     // ---------- holding hands, smoothly ----------
     const holdTarget = hold ? holdK : 0;
     this.holdW = this.holdW === undefined ? holdTarget : this.holdW + clamp(holdTarget - this.holdW, -dt / 0.35, dt / 0.35);
@@ -5474,6 +5519,13 @@ class WalkScene3D {
     this.woman.setEyes(XF.eyes ?? (mouthF === 'laugh' ? 0.4 : 1));
     this.man.apply(M, XM);
     this.woman.apply(F, XF);
+    this.woman.root.rotation.z = duo ? duo.tilt : 0;
+    if (duo) {
+      this.man.root.position.add(V3(...duo.man));
+      this.woman.root.position.add(V3(...duo.wom));
+    }
+    this.acts.done(this.acts.c ? this.acts.c.rig : this.man);
+    if (duo) duo.after.forEach((f) => f());
     if (umb) {
       const uh = umb.far ? M.hand2 : M.hand;
       this.umbrella.position.set(this.manBase.x + manOff + uh[0], -uh[1], this.manBase.z + (umb.far ? XM.hand2Z : XM.handZ));
@@ -5977,7 +6029,7 @@ class BikeScene3D {
       { len: 820, mode: 'climb', v: 0.5, rise: 62 },
       { len: 200, mode: 'seat', v: 0.75 },
       { len: 820, mode: 'coast', v: 1.85, rise: -62 },
-      { len: 380, mode: 'seat', v: 0.95 },
+      { len: 640, mode: 'seat', v: 0.95, gum: true },
       { len: 0, mode: 'pause', v: 0 },
       { len: 260, mode: 'seat', v: 0.8 },
       { len: 330, mode: 'seat', v: 0.9, wheelie: true },
@@ -5985,6 +6037,7 @@ class BikeScene3D {
     ];
     this.PAUSE = 8.4;
     this.GAG = { wind: 17, rain: 11, cold: 10, hot: 11 };
+    this.ACT = { wind: 'undies', rain: 'snorkel', cold: 'breath', hot: 'mosquito' };
     this._init();
 
     const L3 = this.L * BK.KX;
@@ -6069,6 +6122,8 @@ class BikeScene3D {
     this.paceTarget = 0;
     this.t = 0;
     this.lang = 'en';
+    this.acts = new Acts3D(this);
+    this.extras = new Extras3D(this, { z: -112, r: 250 });
   }
 
   _init() {
@@ -6155,6 +6210,7 @@ class BikeScene3D {
     BODY.dt = dt;
     this.pace += (this.paceTarget - this.pace) * Math.min(1, dt * 1.5);
     this.plan(dt, this.pace);
+    this.extras.step(dt);
     this.update(dt);
     // Camera: bike and rider in the middle (wheel to wheel 88 units wide).
     // When the storm blows him away the camera stays where he was.
@@ -6188,14 +6244,7 @@ class BikeScene3D {
     // Comedy runs while he stands still because the weather says no.
     const standing = this.vel < 10 && !pausing;
     const reasonNow = standing ? moodReason(this.mood) : null;
-    if (reasonNow && this.GAG[reasonNow]) {
-      if (this.gag !== reasonNow) { this.gag = reasonNow; this.gagT = 0; }
-      this.gagT += dt;
-      if (this.gagT >= this.GAG[reasonNow]) this.gagT -= this.GAG[reasonNow];
-    } else {
-      this.gag = null;
-      this.gagT = 0;
-    }
+    gagStep(this, reasonNow, dt);
     const gag = this.gag;
     const gt = this.gagT;
 
@@ -6289,6 +6338,17 @@ class BikeScene3D {
     let helmetOn = true;
     let helmetFly = null;
     let shakeX = 0;
+
+    // Downhill he sticks his legs out for joy.
+    const whee = mode === 'coast' && !standing ? hump(f, 0.16, 0.28, 0.6, 0.74) : 0;
+    if (whee > 0) {
+      const flap = Math.sin(t * 7) * 2;
+      ankleN = lerpPt(ankleN, [29, -9 + flap], whee);
+      ankleF = lerpPt(ankleF, [27, -10 - flap], whee);
+      faN = lerp(faN, -24, whee);
+      faF = lerp(faF, -24, whee);
+      headTilt -= 4 * whee;
+    }
 
     // ----- drink during the pause -----
     if (pausing) {
@@ -6480,7 +6540,7 @@ class BikeScene3D {
       kneeN = ik(hipD, ankleN, LEG.thigh * PS, LEG.shin * PS, 1);
       kneeF = ik(hipD, ankleF, LEG.thigh * PS, LEG.shin * PS, 1);
     }
-    this.bike.pose(this.wheel, near.pedal, far.pedal, gag === 'cold' ? 1 : 0);
+    this.bike.pose(this.wheel, near.pedal, far.pedal, gagKind(gag) === 'cold' ? 1 : 0);
 
     // Bottle in the cage or in his hand.
     this.bike.bottle.visible = !bottleIn;
@@ -6500,7 +6560,7 @@ class BikeScene3D {
       elbow: u(elbowN), hand: u(handN), elbow2: u(elbowF), hand2: u(handF),
     };
     // Gentle reactions for borderline weather and before the comedy starts.
-    const calm = !gag || (gag === 'wind' && gt < 2.6) || (gag === 'cold' && gt < 6) || (gag === 'hot' && gt < 3.6) || (gag === 'rain' && gt < 3.3) || (gag === 'rain' && gt >= 7);
+    const calm = !gag || (gag === 'wind' && gt < 2.6) || (gag === 'cold' && gt < 6) || (gag === 'hot' && gt < 3.6) || (gag === 'rain' && gt < 3.3) || (gag === 'rain' && gt >= 7) || (gag.endsWith('2') && !acting(this));
     const { reason, w } = moodBlend(this, this.mood, dt, standing && calm && !walkBeside);
     let rz = null;
     if (reason && w > 0.001) {
@@ -6529,14 +6589,24 @@ class BikeScene3D {
     if (gag === 'wind' && gt >= 5.3 && gt < 7.4) { X.handZ = 12; X.hand2Z = -12; }
     if (pausing || (gag === 'hot' && bottleIn)) X.handZ = lerp(10.5 / PS, 4, bottleIn ? 1 : 0);
     if (!walkBeside) {
-      X.footZ = (8 + footOut) / PS;
-      X.foot2Z = -8 / PS;
+      X.footZ = (8 + footOut + 14 * whee) / PS;
+      X.foot2Z = (-8 - 14 * whee) / PS;
     }
+    // Chewing gum on the flat stretch after the descent.
+    const chew = g.gum && !standing && !pausing ? this.gumT = (this.gumT || 0) + dt : this.gumT = 0;
+    const act = this.acts.run(this.rider, P, X, dt, { astride: true, floor: 21 / PS, noLook: pausing || this.vel > 200, ...(chew > 0.2 && chew < 5.2 ? { act: 'gum', at: chew - 0.2 } : {}) });
+    if (act !== P) Object.assign(P, act);
+    const played = this.acts.c;
+    if (played && played.bare) helmetOn = false;
+    if (played) soaked = Math.max(soaked, played.soaked);
     this.rider.root.position.set(0, 0, riderZ);
     this.rider.apply(P, X);
     if (bottleIn) this.handBottle.position.set(P.hand[0] * PS, -P.hand[1] * PS, riderZ + X.handZ * PS);
     this.rider.setMouth(mouthO ? 'open' : (reason === 'hot' || reason === 'cold') && w > 0.5 ? 'frown' : 'calm');
     this.rider.setBrows(mouthO ? 0.9 : 0, 0);
+    if (whee > 0.3) { this.rider.setMouth('laugh'); this.rider.setBrows(0.5, -0.1); }
+    this.rider.setEyes((t + 1) % 3.7 < 0.12 ? 0.1 : 1);
+    this.acts.done(this.rider);
     const m = this.mood || {};
     this.rider.setBlush(Math.max(m.hot || 0, (m.cold || 0) * 0.7, look.cold || 0));
     this.helmet.visible = helmetOn;
@@ -7097,6 +7167,8 @@ class Stage3D {
     this.gagT = 0;
     this.wet = 0;
     this.lang = 'en';
+    this.acts = new Acts3D(this);
+    this.extras = new Extras3D(this, route.extras);
   }
 
   add(o) { this.world.scene.add(o); return o; }
@@ -7136,8 +7208,12 @@ class Stage3D {
     this.t += dt;
     BODY.dt = dt;
     this.pace += (this.paceTarget - this.pace) * Math.min(1, dt * 1.5);
+    this.extras.step(dt, this.busy);
     this.update(dt);
-    this.world.step(dt, this.frame(), this.cam);
+    const f = this.frame();
+    const a = this.acts.c;
+    if (a) { f.lo -= a.lo; f.hi += a.hi; f.y += a.up; }
+    this.world.step(dt, f, this.cam);
     this.drops.step(dt);
     this.world.render();
   }
@@ -7151,9 +7227,7 @@ class Stage3D {
   /** Which comedy plays and for how long, while the weather says no. */
   gagClock(dt, standing) {
     const now = standing ? moodReason(this.mood) || (this.mood.calm >= 1 ? 'calm' : null) : null;
-    const len = now && this.GAG[now];
-    if (!len) { this.gag = null; this.gagT = 0; return; }
-    if (this.gag !== now) { this.gag = now; this.gagT = 0; } else this.gagT = (this.gagT + dt) % len;
+    gagStep(this, now, dt);
   }
 
   /** Speed that brakes and starts gently. */
@@ -7257,6 +7331,8 @@ class Stage3D {
  *    rain   the dog shakes itself dry, right next to him
  *    cold   jogging on the spot, his nose starts to glow
  *    heat   hands on the knees, then the bottle over the head
+ *  and in turns with these: leaning on the wind, a frog on the head, a
+ *  penguin that joins the exercises, melting away.
  * ------------------------------------------------------------------ */
 class RunScene3D extends Stage3D {
   constructor(canvas) {
@@ -7286,11 +7362,14 @@ class RunScene3D extends Stage3D {
       height: (x) => { const g = segAt(x); return g.e0 + (g.rise || 0) * ease((wrap(x, 0, L) - g.s0) / (g.len || 1)); },
       beach: () => 0,
       clear: (x, z) => Math.abs(x - 1320) < 30 && z > -70 && z < 60,
+      extras: { z: -78, r: 230 },
     }, V3(70, 32, 325));
     this.L = L;
     this.segAt = segAt;
     this.speed = 122;
     this.GAG = { wind: 12, rain: 11, cold: 10, hot: 12 };
+    this.ACT = { wind: 'lean', rain: 'frog', cold: 'copy', hot: 'melt' };
+    this.STICK = [1742, 1912];   // here he has to jump over the dog's stick
     this.LOG = 1320;
     this.STOP = segs.find((g) => g.stop).s0;
     this.FIN = segs[7].s1;
@@ -7313,6 +7392,14 @@ class RunScene3D extends Stage3D {
     this.man.body.add(this.bottle);
     this.dog = new Dog3D();
     this.add(this.dog.root);
+    // A stick that is far too long.
+    this.stick = new L3D.Node();
+    rod(this.stick, '#6B4A33', [0, 0, -36], [0, 1.5, 36], 1.5, 1.1, { rough: 0.95 });
+    rod(this.stick, '#6B4A33', [0, 0, 18], [6, 7, 27], 0.9, 0.5, { rough: 0.95 });
+    bit(this.stick, '#5F9A3E', [3.4, 2, 2.6], [7, 8, 28]);
+    this.stick.position.set(9, -3, 0);
+    this.stick.rotation.y = -0.6;
+    this.dog.head.add(this.stick);
     this.leash = this.add(cordMesh('#2A3445', 0.45));
     this.sweat = this.add(PROPS.puddle());
     this.sweat.visible = false;
@@ -7421,8 +7508,12 @@ class RunScene3D extends Stage3D {
     let P = gaitPose(GAITS.run, this.ph, jamp, jw, lean);
 
     // Leap over the trunk.
-    const d = this.s - this.LOG;
+    const d = [this.LOG, ...this.STICK].map((q) => this.s - q).reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a));
     const lift = RunScene3D.leap(d, 58, 27) * clamp(v / 60, 0, 1);
+    // The dog brings a stick, falls back with it and overtakes again.
+    const carry = v > 30 && this.s > 1470 && this.s < 2380;
+    this.stick.visible = carry;
+    if (carry) { dogAt[0] = 30 - 78 * hump(this.s, 1690, 1796, 1850, 1964); D.pant = 0; D.v = v * 1.05; }
     const la = clamp(lift / 16, 0, 1);
     if (la > 0) {
       const J = clonePose(P);
@@ -7505,6 +7596,7 @@ class RunScene3D extends Stage3D {
     if (gag === 'wind') calm = gt < 1.4 || gt > 11;
     if (gag === 'rain') calm = gt < 4.2 || gt > 8.6;
     if (gag === 'hot') calm = gt < 3.4;
+    if (gag && gag.endsWith('2')) calm = !acting(this);
     const { reason, w } = moodBlend(this, this.mood, dt, calm);
     P = this.react(P, X, reason, w, { step: reason === 'rain' ? 5 : 0 });
     if (gag) mouth = 'frown';
@@ -7604,6 +7696,17 @@ class RunScene3D extends Stage3D {
       D.lie = 1;
       D.look = -6;
     }
+    if (gag && gag.endsWith('2')) {
+      D.pant = gag === 'hot2' ? 1 : 0;
+      if (gag === 'wind2' || gag === 'hot2') { D.lie = 1; D.ears = gag === 'wind2' ? 1.1 : 0; } else D.sit = 1;
+      D.wag = 0.5;
+      D.headYaw = 125;
+      D.look = 16;
+    }
+    // Bees behind him: no wonder he sprints.
+    const buzz = gag ? 0 : hump(this.s, 2930, 3090, 3440, 3530) * clamp(v / 60, 0, 1);
+    P = this.acts.run(this.man, P, X, dt, buzz > 0.01 ? { act: 'bees', at: buzz } : { noLook: la > 0 || win > 0 || st >= 0 });
+    if (this.acts.c) soaked = Math.max(soaked, this.acts.c.soaked);
     this.man.redNose.visible = nose > 0.02;
     this.man.redNose.scale.setScalar(1.9 * (0.6 + 0.4 * nose));
     this.man.redNose.material.emissiveIntensity = 0.3 + nose * (0.5 + 0.25 * Math.sin(t * 4));
@@ -7615,6 +7718,7 @@ class RunScene3D extends Stage3D {
     this.man.root.rotation.y = manTurn;
     this.man.apply(P, X);
     this.face(this.man, mouth);
+    this.acts.done(this.man);
     this.bottle.visible = !!bottle;
     if (bottle) placeInHand(this.bottle, this.man, ...bottle);
     this.sweat.visible = sweat > 0.01;
@@ -7793,6 +7897,7 @@ class WaterScene3D extends Stage3D {
       treeZ: -930,
       height: () => SEA_Y - 60,
       beach: () => 0,
+      extras: { water: true, z: -118, r: 330, sky: 116, size: 1.15 },
       // A coast with hills, bays and gaps to the open sea.
       land: (x, z) => {
         const d = -z - 800;
@@ -8016,6 +8121,22 @@ class BoatScene3D extends WaterScene3D {
     super(canvas, V3(110, 92, 455));
     this.PLAN = [[1300, 1, 'cruise'], [1500, 1.6, 'sprint'], [1000, 1, 'cruise'], [900, 0.5, 'easy'], [1700, 1.15, 'cruise']];
     this.speed = 205;
+    this.ACT = { wind: 'undies', rain: 'fish', cold: 'breath', hot: 'fan' };
+    // A sheep on water skis comes along on the last stretch.
+    this.skier = new L3D.Node();
+    const sheep = FIG.sheep();
+    this.skiBody = new L3D.Node();
+    sheep.g.rotation.z = 0.55;
+    sheep.g.position.set(4, 0, 0);
+    this.skiBody.add(sheep.g);
+    [1, -1].forEach((sd) => { rod(this.skiBody, '#FFC107', [-22, 1, sd * 6], [18, 1, sd * 6], 1.6); rod(this.skiBody, '#FFC107', [18, 1, sd * 6], [27, 7, sd * 6], 1.6); });
+    shades(sheep.h, 6.6, 2, 2.4, 2);
+    this.skier.add(this.skiBody);
+    this.skiSheep = sheep;
+    this.add(this.skier);
+    this.skiRope = this.add(cordMesh('#FFE08A', 0.5));
+    this.lap = 0;
+    this.easyT = 0;
     const o = {
       x0: -104,
       x1: 126,
@@ -8097,7 +8218,8 @@ class BoatScene3D extends WaterScene3D {
     const mode = seg[2];
     this.drive(seg[1] * this.speed * this.pace, dt, 90, 90);
     this.s += this.vel * dt;
-    if (this.s >= this.L) this.s -= this.L;
+    if (this.s >= this.L) { this.s -= this.L; this.lap += 1; }
+    this.easyT = mode === 'easy' ? this.easyT + dt : 0;
     this.gagClock(dt, this.vel < 12 && this.paceTarget < 0.02);
     const { gag } = this;
     const gt = this.gagT;
@@ -8118,10 +8240,10 @@ class BoatScene3D extends WaterScene3D {
     }
     const plane = clamp(v, 0, 1.6);
     this.pitch = lerp(this.pitch, plane * 0.062 + (this.hop > 0 ? clamp(this.hopV * 0.0022, -0.09, 0.12) : 0), Math.min(1, dt * 5));
-    const rough = 1 + (gag === 'wind' ? 1.1 : 0);
+    const rough = 1 + (gagKind(gag) === 'wind' ? 1.1 : 0);
     this.boat.position.set(this.s, this.fy + plane * 6 + this.hop, 0);
     this.boat.rotation.set(0, Math.sin(t * 0.5) * 0.05 * v, this.fp * (1 - plane * 0.35) * rough + this.pitch);
-    this.hull.rotation.x = -this.fr * rough + Math.sin(t * 0.5 + 0.4) * 0.05 * v + (gag === 'wind' ? Math.sin(t * 1.9) * 0.1 : Math.sin(t * 1.2) * 0.02);
+    this.hull.rotation.x = -this.fr * rough + Math.sin(t * 0.5 + 0.4) * 0.05 * v + (gagKind(gag) === 'wind' ? Math.sin(t * 1.9) * 0.1 : Math.sin(t * 1.2) * 0.02);
     this.engine.rotation.z = -0.06 * plane;
 
     // Wake and spray.
@@ -8164,6 +8286,8 @@ class BoatScene3D extends WaterScene3D {
       armTo(F, false, lerpPt(F.hand2, [F.head[0] - 1 - Math.sin(t * 8) * 2, F.head[1] - 16], k), -1);
       XF.handZ = 16;
       XF.hand2Z = -16;
+    } else if (mode === 'easy' && !gag && this.lap % 2 === 0) {
+      XF.headYaw = -62;
     } else if (mode === 'easy' && !gag) {
       // Both turn to the viewer and wave.
       XF.headYaw = -62;
@@ -8172,11 +8296,13 @@ class BoatScene3D extends WaterScene3D {
       XF.handZ = 19;
     }
     // While it is a no: hands off the wheel, gentle reactions.
-    const own = (gag === 'rain') || (gag === 'hot' && gt > 3.4 && gt < 8.6) || (gag === 'wind' && gt > 2.2);
+    const second = !!gag && gag.endsWith('2');
+    const own = (gag === 'rain') || (gag === 'hot' && gt > 3.4 && gt < 8.6) || (gag === 'wind' && gt > 2.2) || acting(this);
     const { reason, w } = moodBlend(this, this.mood, dt, !!gag && !own);
     let P = this.react(M, XM, reason, w);
-    let Q = this.react(F, XF, gag === 'rain' ? null : reason, w, { seed: 2.4 });
+    let Q = this.react(F, XF, gag === 'rain' ? null : second ? gagKind(gag) : reason, second ? 1 : w, { seed: 2.4 });
     if (gag) { mm = 'frown'; mf = 'frown'; }
+    if (second && gt > 2.6 && gt < 11) { mf = 'laugh'; XF.headYaw = 0; }
 
     if (gag === 'wind') {
       const k = ramp(gt, 2.2, 2.8) * (1 - ramp(gt, 12, 12.8));
@@ -8265,12 +8391,19 @@ class BoatScene3D extends WaterScene3D {
       armTo(Q, false, [Q.shoulder[0] + 9, Q.shoulder[1] + 5], -1);
       XF.hand2Z = -7;
     }
+    // Angling while they drift: what will he catch?
+    const angle = mode === 'easy' && !gag && this.lap % 2 === 0 && this.easyT > 0.2 && this.easyT < 8.6;
+    if (angle && this.easyT > 5) mf = 'laugh';
+    P = this.acts.run(this.man, P, XM, dt, { sit: true, noLook: v > 1.3, ...(angle ? { act: 'fishing', at: this.easyT } : {}) });
+    if (!gag && !angle && mode !== 'easy') { const [ga, gw] = this.extras.glance(this.woman); if (gw > 0) XF.headYaw = ga * gw * 0.85; }
+    if (this.acts.c) { soaked = Math.max(soaked, this.acts.c.soaked); if (this.acts.c.bare) capOn = false; }
     this.man.root.rotation.y = this.manYaw;
     // Turned to the side he sits in the middle, so his feet stay on board.
-    this.man.root.position.z = 13 + this.manYaw * 15;
+    this.man.root.position.set(1, 9, 13 + this.manYaw * 15);
     this.man.apply(P, XM);
     this.woman.apply(Q, XF);
     this.face(this.man, mm);
+    this.acts.done(this.man);
     this.face(this.woman, mf);
     this.cap.visible = capOn;
     if (this.bucket.visible) placeInHand(this.bucket, this.man, 1, 0, this.bucketTip || 0);
@@ -8285,6 +8418,27 @@ class BoatScene3D extends WaterScene3D {
     this.woman.pony.rotation.z = -(0.2 + air * 0.9 + Math.sin(t * 11) * 0.14 * air);
     this.flag.shape((a, b) => [-106 + 1.8 - a * 26 * (0.55 + 0.45 * air), 73 - b * 14 - a * (1 - air) * 14, -26 + Math.sin(a * 5 - t * (6 + 12 * air)) * 3.4 * a]);
 
+    // The sheep on skis: swings from side to side and jumps.
+    const f4 = (wrap(this.s, 0, this.L) - (this.L - this.PLAN[4][0])) / this.PLAN[4][0];
+    this.ski = gag ? 0 : hump(f4, 0.02, 0.16, 0.86, 0.98) * clamp(v, 0, 1);
+    this.skier.visible = this.ski > 0.01;
+    this.skiRope.visible = this.skier.visible;
+    if (this.skier.visible) {
+      const sx = this.s - 176 - 190 * (1 - this.ski);
+      const sz = 8 + Math.sin(t * 1.3) * 26;
+      const ju = clamp((f4 - 0.5) / 0.12, 0, 1);
+      const air = Math.sin(ju * Math.PI) * 44;
+      this.skier.position.set(sx, W.waterAt(sx, sz) + 1 + air, sz);
+      this.skiBody.rotation.set(-Math.cos(t * 1.3) * 0.25, 0, 0.12);
+      this.skier.rotation.y = ju * Math.PI * 2;
+      this.skiSheep.swing(t, 0.12);
+      boneTo(this.skiRope, this.hull.localToWorld(V3(-104, 34, 0)), this.skier.localToWorld(V3(18, 20, 0)), 10);
+      if (air < 2 && Math.random() < dt * 40) {
+        this.white.emit(V3(sx - 16, SEA_Y + 3, sz + rnd(-7, 7)), V3(this.vel * 0.5, rnd(30, 70), rnd(-30, 30)), 0.6, rnd(0.9, 1.7), SEA_Y - 3);
+        this.foam.emit(sx - 22, sz, -10, rnd(-14, 14), rnd(4, 8), 1.3);
+      }
+    }
+
     this.gulls(this.hull.localToWorld(V3(104, 47, 0)), mode === 'easy');
     this.around(dt);
     this.bodies(dt, [this.man, this.woman], soaked);
@@ -8292,7 +8446,7 @@ class BoatScene3D extends WaterScene3D {
 
   frame() {
     const x = this.s - 2;
-    return { x, z: 0, y: SEA_Y + 52 + this.hop * 0.4, lz: 0, lo: x - 116, hi: x + 116 };
+    return { x, z: 0, y: SEA_Y + 52 + this.hop * 0.4, lz: 0, lo: x - 116 - 104 * (this.ski || 0), hi: x + 116 };
   }
 }
 
@@ -8385,6 +8539,10 @@ class SailScene3D extends WaterScene3D {
     this.cap = captainCap3D(this.man.headR);
     this.man.head.add(this.cap);
     this.man.body.add(this.bucket);
+    this.ACT = { wind: 'slap', rain: 'shower', cold: 'snowpile', hot: 'mosquito' };
+    this.lap = 0;
+    this.easyT = 0;
+    this.gustT = 0;
     this.heel = 0;
     this.fill = 1;
     this.reef = 0;
@@ -8409,14 +8567,16 @@ class SailScene3D extends WaterScene3D {
       for (let i = 0; i < 3; i += 1) blow = Math.max(blow, hump(gt, 5.3 + i * 1.9, 5.7 + i * 1.9, 6.4 + i * 1.9, 6.9 + i * 1.9));
     }
     this.s += (this.vel + blow * 7) * dt;
-    if (this.s >= this.L) this.s -= this.L;
+    if (this.s >= this.L) { this.s -= this.L; this.lap += 1; }
+    this.easyT = easy ? this.easyT + dt : 0;
+    this.gustT = f > 0.23 && f < 0.36 && this.pace > 0.5 ? this.gustT + dt : 0;
     const v = this.vel / this.speed;
-    const storm = gag === 'wind';
+    const storm = gagKind(gag) === 'wind';
 
     // Heel, wave motion.
     this.float(92, dt);
     this.reef = lerp(this.reef, (this.mood.wind || 0) >= 1 ? 1 : 0, Math.min(1, dt * 1.5));
-    const idle = gag && gag !== 'wind' ? 0.25 : 1;
+    const idle = gag && !storm ? 0.25 : 1;
     const heelT = (4 + wind * 0.42) * (1 - calm * 0.9) * idle * lerp(0.35, 1, clamp(Math.max(v, storm ? 1 : 0), 0, 1)) * (1 + gust * 0.7) * (1 - this.reef * 0.25);
     this.heel = lerp(this.heel, heelT, Math.min(1, dt * 1.6));
     const heel = this.heel + wobble(t * 0.9, 1) * (1 + wind * 0.06);
@@ -8481,7 +8641,8 @@ class SailScene3D extends WaterScene3D {
     X.handZ = 15;
     armTo(P, false, [P.shoulder[0] + 17 + Math.sin(t * 2.1) * 2, P.shoulder[1] + 9], -1);
     X.hand2Z = -5;
-    if (easy) {
+    const lunch = easy && this.lap % 2 === 0;
+    if (easy && !lunch) {
       // Waves over to the viewer.
       const k = hump(f, 0.44, 0.45, 0.5, 0.51);
       armTo(P, true, lerpPt(P.hand, [P.shoulder[0] + 6 + Math.sin(t * 9) * 4, P.shoulder[1] - 20], k), -1);
@@ -8489,13 +8650,13 @@ class SailScene3D extends WaterScene3D {
       X.headYaw = lerp(-24, -88, k);
       if (k > 0.3) { mouth = 'laugh'; tillerOn = false; }
     }
-    const own = gag === 'rain' || gag === 'calm' || (gag === 'wind' && gt > 1.5) || (gag === 'hot' && gt > 3.4 && gt < 8.6);
+    const own = gag === 'rain' || gag === 'calm' || (gag === 'wind' && gt > 1.5) || (gag === 'hot' && gt > 3.4 && gt < 8.6) || acting(this);
     const { reason, w } = moodBlend(this, this.mood, dt, !!gag && !own);
     P = this.react(P, X, reason, w);
-    if (w > 0.4) tillerOn = false;
+    if (w > 0.4 || acting(this) || lunch) tillerOn = false;
     if (gag) mouth = 'frown';
 
-    if (storm) {
+    if (gag === 'wind') {
       const hit = 7;
       if (gt > hit && gt < hit + dt * 1.5) {
         for (let i = 0; i < 60; i += 1) this.white.emit(V3(this.s + rnd(20, 100), SEA_Y + 14, rnd(20, 60)), V3(rnd(-210, -90), rnd(110, 200), rnd(-30, 20)), 1.2, rnd(1.6, 3.4), SEA_Y - 3);
@@ -8578,11 +8739,18 @@ class SailScene3D extends WaterScene3D {
       P = blendTo(P, c, ramp(gt, 0, 0.6) * (1 - ramp(gt, 12.3, 13)));
       tillerOn = false;
     }
+    // Lunch in the quiet stretch, a flying fish in the first gust.
+    const flown = this.gustT > 0 && this.gustT < 2.7;
+    P = this.acts.run(this.man, P, X, dt, { sit: true, ...(lunch ? { act: 'sandwich', at: this.easyT } : flown ? { act: 'slap', at: 1.6 + this.gustT } : { noLook: easy }) });
+    const played = this.acts.c;
+    if (played) { soaked = Math.max(soaked, gag ? played.soaked : 0); }
+    this.cap.visible = !(played && played.bare);
     this.seat.rotation.x = this.hike * RAD;
     this.man.root.position.set(0, -17, 0);
     this.man.root.rotation.y = yaw;
     this.man.apply(P, X);
     this.face(this.man, mouth, X.eyes);
+    this.acts.done(this.man);
     if (this.bucket.visible) placeInHand(this.bucket, this.man, 1, 0, this.bucketTip || 0);
 
     // Tiller with its stick, and the red sheet to the boom.
@@ -8607,7 +8775,8 @@ class SailScene3D extends WaterScene3D {
  *  Football in 3D: shots at a goal with a real keeper. Four attempts in
  *  turns: goal into the corner, a save, the bar (and the ball comes back
  *  onto his head), a goal over the wrong-footed keeper. Two friends at
- *  the side line cheer.
+ *  the side line cheer. In between the ball bursts, or a dog runs off
+ *  with it.
  *  When the weather says no:
  *    storm  the wind brings his own shot back and carries the ball off
  *    rain   he slips on the wet grass; the keeper has an umbrella
@@ -8646,6 +8815,7 @@ class FootballScene3D extends Stage3D {
       },
     }, V3(-70, 84, 400));
     this.GAG = { wind: 12, rain: 12, cold: 12, hot: 12 };
+    this.ACT = { wind: 'lean', rain: 'snorkel', cold: 'snowpile', hot: 'egg' };
     this.u = 0;
     this.shot = 0;
     this.px = -96;
@@ -8825,22 +8995,36 @@ class FootballScene3D extends Stage3D {
     const { gag } = this;
     const gt = this.gagT;
     if (gag) this.u = 0; else this.u += dt * this.pace;
-    if (this.u >= FB.T) { this.u -= FB.T; this.shot = (this.shot + 1) % 4; this.cheered = false; }
+    if (this.u >= FB.T) { this.u -= FB.T; this.shot = (this.shot + 1) % 6; this.cheered = false; }
     const { u } = this;
-    const kind = ['goal', 'save', 'bar', 'chip'][this.shot];
+    const kind = ['goal', 'pop', 'save', 'dog', 'bar', 'chip'][this.shot];
+    const odd = kind === 'pop' || kind === 'dog';
     const goal = kind === 'goal' || kind === 'chip';
     const wind = clamp(this.look.wind, 0, 50);
     const h = u - KICK;
 
     // ----- ball -----
-    const target = { goal: [GX + 40, 62, 62], save: [GX - 16, 52, -58], bar: [GX - 2, H + 2, 14], chip: [GX + 38, 84, -46] }[kind];
-    const arc = { goal: 14, save: 16, bar: 12, chip: 62 }[kind];
+    const target = { goal: [GX + 40, 62, 62], save: [GX - 16, 52, -58], bar: [GX - 2, H + 2, 14], chip: [GX + 38, 84, -46] }[kind] || [0, R, 0];
+    const arc = { goal: 14, save: 16, bar: 12, chip: 62 }[kind] || 0;
     const fly = kind === 'chip' ? FLY * 1.7 : FLY;
     const from = [0, R, 0];
     let b = from.slice();
     let spin = 0;
     let bulge = 0;
-    if (h > 0 && h <= fly) {
+    let puffed = 1;
+    let ballOn = true;
+    if (odd) {
+      if (kind === 'pop' && h > 0) {
+        // The ball has a hole and whizzes about like a balloon.
+        const q = Math.min(h, 2.5);
+        puffed = lerp(1, 0.42, q / 2.5);
+        const e2 = 1 - (q / 2.5) ** 3;
+        b = [22 + 88 * Math.min(1, q * 1.4) + Math.sin(q * 9) * 34 * e2, Math.max(R * puffed, (58 + 34 * Math.sin(q * 6.3)) * Math.min(1, q * 4) * e2), Math.sin(q * 7.4) * 26 * e2];
+        spin = q * 40 * e2;
+        if (h < 2.4 && Math.random() < dt * 40) this.world.puff(V3(...b), V3(rnd(-30, 30), rnd(-20, 20), rnd(-20, 20)), 0.7, 0.6, 0.7, '#FFFFFF');
+        if (h < 1.6) this.acts.say('Pfffff!', 'Pfffff!', this.lang, V3(b[0] + 20, b[1] + 18, b[2] + 10), 32);
+      } else if (kind === 'dog' && h > -0.1) ballOn = false;
+    } else if (h > 0 && h <= fly) {
       const f = h / fly;
       b = [0, 1, 2].map((i) => lerp(from[i], target[i], f));
       b[1] += Math.sin(f * Math.PI) * arc;
@@ -8877,7 +9061,7 @@ class FootballScene3D extends Stage3D {
     let ky = 0;
     let km = 'calm';
     const dive = hump(h, 0.12, 0.55, 1.9, 2.8);
-    if (dive > 0 && kind !== 'bar') {
+    if (dive > 0 && kind !== 'bar' && !odd) {
       const sd = { goal: -1, save: -1, chip: 1 }[kind];
       const K = standPose3(4);
       armTo(K, true, [K.head[0] + 3, K.head[1] - 19], -1);
@@ -8898,6 +9082,7 @@ class FootballScene3D extends Stage3D {
       ky = air * 24 + dive * 9;
       km = 'open';
     }
+    if (odd && h > 0.5 && h < 3.6) km = 'laugh';
     if (kind === 'bar' && h > 0.1 && h < 3.4) {
       // Only looks after it, then laughs.
       armTo(KP, true, [KP.head[0] + 6, KP.head[1] - 14], -1);
@@ -8942,7 +9127,30 @@ class FootballScene3D extends Stage3D {
       mouth = 'laugh';
     }
     let dizzy = 0;
-    if (!goal && h > fly) {
+    let fallen = 0;
+    if (odd) {
+      mouth = h > 0.1 && h < 3 ? 'open' : 'smile';
+      if (kind === 'pop' && h > 0.5 && h < 3) X.headYaw = Math.sin(h * 7.4) * 40;
+      if (kind === 'dog') {
+        // Kicks into the air and lands on his seat.
+        fallen = ramp(h, 0.14, 0.5) * (1 - ramp(h, 2.4, 3.2));
+        if (fallen > 0) {
+          const S = sitPose3(9.4, -18, [32, 27]);
+          S.ankle[1] -= 14 * hump(h, 0.2, 0.4, 0.7, 1.1);
+          S.knee = kneeOf(S.hip, S.ankle, true);
+          armTo(S, true, h < 0.6 ? [-13, -28] : [-13, -2]);
+          armTo(S, false, h < 0.6 ? [-9, -33] : [-12, -2]);
+          const shake = hump(h, 1.1, 1.3, 2.1, 2.4);
+          armTo(S, true, lerpPt(S.hand, [S.shoulder[0] + 12, S.shoulder[1] - 14 + Math.sin(t * 15) * 3], shake));
+          P = blendTo(P, S, fallen);
+          X.handZ = lerp(SHO_W, 14, fallen);
+          X.hand2Z = lerp(-SHO_W, -14, fallen);
+          jump = Math.sin(ramp(h, 0.14, 0.5) * Math.PI) * 9;
+          mouth = shake > 0.3 ? 'frown' : 'open';
+        }
+      }
+    }
+    if (!goal && !odd && h > fly) {
       const bonk = fly + 0.95;
       if (kind === 'save') {
         const k = hump(h, 0.7, 1.1, 2.4, 2.8);
@@ -8977,7 +9185,6 @@ class FootballScene3D extends Stage3D {
     }
 
     // ----- comedy when the weather says no -----
-    let ballOn = true;
     let squash = 1;
     let snow = false;
     let iced = false;
@@ -8987,7 +9194,10 @@ class FootballScene3D extends Stage3D {
     this.puddle.visible = gag === 'rain';
     if (gag) {
       px = lerp(-16, -16, 1);
-      b = [0, R, 0];
+      b = gag.endsWith('2') ? [-54, R, -16] : [0, R, 0];
+      ballOn = true;
+      puffed = 1;
+      own = acting(this);
       mouth = 'frown';
       if (gag === 'wind') {
         const k = gt - 2.4;
@@ -9107,13 +9317,15 @@ class FootballScene3D extends Stage3D {
     }
     if (!gag && back > 0) {
       const s = kind === 'save' ? this.heldAt || target : [b[0], R, b[2]];
+      if (kind === 'dog') { s[0] = -170; ballOn = true; }
+      puffed = 1;
       b = [lerp(s[0], 0, back), lerp(Math.max(R, s[1]), R, Math.min(1, back * 3)), lerp(s[2], 0, back)];
       spin = back * 34;
     }
     this.ball.visible = ballOn;
     const sq = 1 / Math.sqrt(squash);
     this.ball.position.set(b[0], squash < 1 ? R * squash : b[1], b[2]);
-    this.ball.scale.set(sq, squash, sq);
+    this.ball.scale.set(sq * puffed, squash * puffed, sq * puffed);
     this.ball.rotation.set(0, 0, squash < 0.99 ? 0 : spin);
     const contact = Math.max(0, h - fly);
     this._bulge(goal && h > fly && contact < 1.6 ? Math.max(-4, bulge) : 0, target[1], target[2]);
@@ -9122,10 +9334,26 @@ class FootballScene3D extends Stage3D {
 
     // Place the player.
     this.px = px;
+    P = this.acts.run(this.man, P, X, dt, { noLook: h > -0.5 && h < 3 });
+    if (this.acts.c) soaked = Math.max(soaked, this.acts.c.soaked);
+    // A dog has been waiting for exactly this ball.
+    const thief = !gag && kind === 'dog' && h > -1.35 && h < 1.7;
+    if (thief && !this.thief) { this.thief = new Dog3D(); this.add(this.thief.root); this.loot = football3D(); this.loot.position.set(12, -4, 0); this.loot.scale.setScalar(0.9); this.thief.head.add(this.loot); }
+    if (this.thief) {
+      this.thief.root.visible = thief;
+      if (thief) {
+        const qx = h < 0 ? lerp(18, 250, (-h - 0.06) / 1.3) : 13 - 150 * h;
+        this.thief.root.position.set(qx, 0, 12 + 16 * hump(h, 0, 0.12, 0.3, 0.6));
+        this.thief.root.rotation.y = Math.PI;
+        this.thief.pose(dt, t, { v: 170, wag: 1, pant: 0, ears: 0.5 });
+        this.loot.visible = h > -0.1;
+      }
+    }
     this.man.root.position.set(px, jump, -4);
     this.man.root.rotation.set(roll2, yaw, 0);
     this.man.apply(P, X);
     this.face(this.man, mouth);
+    this.acts.done(this.man);
     this.stars.forEach((s, i) => {
       s.visible = dizzy > 0.2;
       const a = t * 5 + (i * Math.PI * 2) / 3;
@@ -9159,6 +9387,9 @@ class FootballScene3D extends Stage3D {
     } else if (gag === 'wind') {
       KX.handZ = 4;
       K = blendTo(KP, reactionPose(standPose3(), 'wind', t + 2, { arm: [14, 13] }), 1);
+    } else if (gag && gag.endsWith('2')) {
+      K = this.react(standPose3(), KX, gagKind(gag), 1, { seed: 2 });
+      km = gt > 3 && gt < 11 ? 'laugh' : 'frown';
     } else if (umb) {
       K = standPose3();
       armTo(K, true, [K.shoulder[0] + 8, K.shoulder[1] + 5], -1);
@@ -9185,15 +9416,15 @@ class FootballScene3D extends Stage3D {
       p.root.visible = gag !== 'rain' && gag !== 'cold';
       p.root.position.y = c * Math.abs(Math.sin(t * 7 + i * 1.2)) * 14;
       p.apply(G, Xf);
-      this.face(p, c > 0.2 ? 'laugh' : gag ? 'frown' : kind === 'bar' && h > 1.5 && h < 3 ? 'laugh' : 'smile');
+      this.face(p, c > 0.2 ? 'laugh' : gag ? 'frown' : ((kind === 'bar' && h > 1.5) || (odd && h > 0.4)) && h < 3 ? 'laugh' : 'smile');
     });
     this.confetti.step(dt, wind, 0);
     if (Math.abs(rate) > 60 && this.look.rain > 0.1 && !this.look.snow && Math.random() < dt * 12) this.splash(V3(px, 1, 0), 2, 30, 50, 0.8);
     this.bodies(dt, [this.man, this.keeper], soaked);
 
     // Where to look: between player, ball and goal.
-    let fx = keyed([[0, 40], [KICK, 82], [KICK + fly, 158], [3.6, kind === 'bar' ? 70 : 150], [5.4, 90], [FB.T, 40]], u, lerp);
-    if (gag) fx = { wind: 40, rain: 40 + (gt > 4.2 && gt < 7 ? 70 : 0), cold: 70 + 60 * hump(gt, 0.8, 1.8, 3, 4), hot: 40 + 90 * hump(gt, 8.4, 9.2, 10.6, 11.4) }[gag];
+    let fx = keyed([[0, 40], [KICK, 82], [KICK + fly, odd ? 60 : 158], [3.6, kind === 'bar' || odd ? 70 : 150], [5.4, 90], [FB.T, 40]], u, lerp);
+    if (gag) fx = { wind: 40, rain: 40 + (gt > 4.2 && gt < 7 ? 70 : 0), cold: 70 + 60 * hump(gt, 0.8, 1.8, 3, 4), hot: 40 + 90 * hump(gt, 8.4, 9.2, 10.6, 11.4) }[gag] ?? 12;
     this.focus = lerp(this.focus, fx, Math.min(1, dt * 2.6));
   }
 
@@ -9241,8 +9472,10 @@ class GrillScene3D extends Stage3D {
       height: () => 0,
       beach: () => 0,
       clear: (x, z) => z > -330 && z < 60,
+      extras: { z: -118, r: 250, sky: 96 },
     }, V3(40, 92, 322));
     this.GAG = { wind: 13, rain: 11, cold: 12, hot: 11 };
+    this.ACT = { wind: 'undies', rain: 'fish', cold: 'copy', hot: 'fan' };
     this._garden();
     this._grill();
     this._story();
@@ -9549,8 +9782,8 @@ class GrillScene3D extends Stage3D {
       key(0.35, up(SPOT[i], 11), 'tip');
       if (i < 2) key(0.7, [-15, 66, 33], 'tip');
     });
-    key(0.6, rest, 'tip');
-    key(2.4, rest, 'tip');
+    key(0.6, rest, 'tip'); E.soot = now;
+    key(4.6, rest, 'tip');
     [0, 1, 2].forEach((i) => {
       key(0.4, up(SPOT[i], 3), 'tip');
       key(0.15, SPOT[i], 'tip'); E.flip0[i] = now;
@@ -9559,8 +9792,8 @@ class GrillScene3D extends Stage3D {
       key(0.2, SPOT[i], 'tip'); E.flip1[i] = now;
       key(0.25, up(SPOT[i], 8), 'tip');
     });
-    key(0.5, rest, 'tip');
-    key(2.4, rest, 'tip');
+    key(0.5, rest, 'tip'); E.ketchup = now;
+    key(4.8, rest, 'tip');
     [0, 1, 2].forEach((i) => {
       key(0.4, up(SPOT[i], 3), 'tip');
       key(0.15, SPOT[i], 'tip'); E.serve0[i] = now;
@@ -9798,13 +10031,23 @@ class GrillScene3D extends Stage3D {
         }
       }
     }
+    if (gag && gag.endsWith('2')) { own = acting(this); turn = 0; rootX = S.HOME; if (gag === 'cold2') rootZ = 36 * hump(gt, 0.2, 1.2, 12.3, 13.3); }
     const { reason, w } = moodBlend(this, this.mood, dt, !!gag && !own);
     P = this.react(P, X, reason, w, { step: reason === 'cold' ? 5 : 0 });
+    // While he waits for the meat: a jet of flame, and the ketchup.
+    const sootT = gag ? -1 : tau - E.soot - 0.3;
+    const redT = gag ? -1 : tau - E.ketchup - 0.4;
+    const extra = sootT > 0 && sootT < 9.4 ? { act: 'soot', at: sootT } : redT > 0 && redT < 9 ? { act: 'ketchup', at: redT } : { noLook: seen };
+    P = this.acts.run(this.cook, P, X, dt, extra);
+    if (redT > 0 && redT < 3.6) tongsOn = false;
+    const played = this.acts.c;
+    if (played) { soaked = Math.max(soaked, played.soaked); if (played.bare) hatOn = false; }
 
     this.cook.root.position.set(rootX, rootY, rootZ);
     this.cook.root.rotation.set(0, turn, tilt);
     this.cook.apply(P, X);
     this.face(this.cook, mouth);
+    this.acts.done(this.cook);
     this.hat.visible = hatOn;
     this.bottle.visible = !!bottle;
     if (bottle) placeInHand(this.bottle, this.cook, ...bottle);
@@ -9840,7 +10083,7 @@ class GrillScene3D extends Stage3D {
     // ----- steaks -----
     this.holding = false;
     let onGrill = 0;
-    let flare = 0;
+    let flare = 6 * hump(sootT, 0.35, 0.6, 1, 1.7);
     const since = (te) => (!gag && tau >= te ? Math.exp(-(tau - te) * 2.2) : 0);
     const dogT = gag ? -1 : tau - E.steal;
     const GRAB = 1.5;
@@ -9950,7 +10193,7 @@ class GrillScene3D extends Stage3D {
     let gm = 'smile';
     let glass = true;
     const clap = gag ? 0 : hump(tau, E.serve1[2] - 0.2, E.serve1[2] + 0.2, E.serve1[2] + 1.8, E.serve1[2] + 2.2);
-    if (dogT > 1.2 || clap > 0.3) gm = 'laugh';
+    if (dogT > 1.2 || clap > 0.3 || (sootT > 1 && sootT < 5) || (redT > 2.6 && redT < 6)) gm = 'laugh';
     if (clap > 0) {
       const q = Math.abs(Math.sin(t * 11)) * 5;
       armTo(G0, true, lerpPt(G0.hand, [18, G0.shoulder[1] + 5], clap), -1);
@@ -9961,7 +10204,7 @@ class GrillScene3D extends Stage3D {
     }
     let G1 = G0;
     if (gag) {
-      const watch = (gag === 'wind' && gt > 4.4) || (gag === 'cold' && gt > 7.6) || (gag === 'rain' && gt % 5.5 > 2) || (gag === 'hot' && gt > 4.6 && gt < 9);
+      const watch = (gag === 'wind' && gt > 4.4) || (gag === 'cold' && gt > 7.6) || (gag === 'rain' && gt % 5.5 > 2) || (gag === 'hot' && gt > 4.6 && gt < 9) || (gag.endsWith('2') && gt > 2.6 && gt < 11);
       G1 = this.react(G0, XG, watch || gag === 'rain' ? null : reason, w, { seed: 3 });
       gm = watch ? 'laugh' : gag === 'rain' ? 'smile' : 'frown';
       glass = watch || gag === 'rain' || gag === 'hot';
@@ -9990,6 +10233,2043 @@ class GrillScene3D extends Stage3D {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ *  More comedy for all scenes.
+ *    Extras3D  passers-by behind the figures: a saucer that steals a cow,
+ *              a sheep on a pogo stick, ducks with an umbrella ... They fit
+ *              the weather, and the people turn their heads after them.
+ *    Acts3D    little acts a person plays, standing or sitting: a second
+ *              comedy for storm, rain, cold and heat that takes turns with
+ *              the first one, and some for good weather.
+ * ------------------------------------------------------------------ */
+
+/** Ellipsoid as part of a small figure. */
+function bit(g, color, r, p, o = {}) {
+  const m = blob(color, r[0], r[1], r[2], { rough: 0.8, ...o });
+  m.position.set(p[0], p[1], p[2]);
+  if (o.rz) m.rotation.z = o.rz;
+  if (o.rx) m.rotation.x = o.rx;
+  if (o.ry) m.rotation.y = o.ry;
+  g.add(m);
+  return m;
+}
+/** Round rod as part of a small figure. */
+function rod(g, color, a, b, r, r1 = r, o = {}) {
+  const m = mesh(tubeGeo(V3(...a), V3(...b), r, 9, r1), mat(color, { rough: 0.7, ...o }));
+  g.add(m);
+  return m;
+}
+/** Legs that swing around their upper end. */
+function legsOf(g, list, len, r, color, foot) {
+  return list.map(([x, y, z], i) => {
+    const l = new L3D.Node();
+    l.position.set(x, y, z);
+    rod(l, color, [0, 0, 0], [0, -len, 0], r, r * 0.85);
+    bit(l, foot, [r * 1.5, r * 0.9, r * 1.2], [r * 0.5, -len, 0]);
+    g.add(l);
+    return { l, i };
+  });
+}
+/** Dark glasses for an animal; x, y of the eyes, d their distance. */
+function shades(g, x, y, d, r) {
+  [1, -1].forEach((sd) => bit(g, '#11161D', [r * 0.5, r * 0.8, r], [x, y, sd * d], { rough: 0.15 }));
+  rod(g, '#11161D', [x, y + r * 0.3, -d], [x, y + r * 0.3, d], r * 0.18);
+}
+/** Speech bubble in the language of the card. */
+function sayer(scene) {
+  return (de, en, lang, p, size = 34) => {
+    const text = lang === 'de' ? de : en;
+    const key = text;
+    if (!scene.said) scene.said = new Map();
+    if (!scene.said.has(key)) {
+      const s = bubbleSprite(text);
+      scene.said.set(key, s);
+      scene.add(s);
+    }
+    const s = scene.said.get(key);
+    s.visible = true;
+    s.scale.set(size, size / 2, 1);
+    s.position.copy(p);
+  };
+}
+
+const FIG = {
+  cow() {
+    const g = new L3D.Node();
+    const W = '#F6F3EC';
+    const K = '#2A2422';
+    bit(g, W, [21, 12, 10.5], [0, 30, 0]);
+    bit(g, K, [8, 7, 4], [-8, 33, 7.6]);
+    bit(g, K, [7, 6, 4], [8, 30, -8]);
+    bit(g, K, [6, 4, 7], [6, 38.6, 1]);
+    bit(g, '#F2A7A7', [5, 4, 4.4], [-9, 18.6, 0]);
+    const h = new L3D.Node();
+    h.position.set(21, 38, 0);
+    bit(h, W, [8, 7.4, 6.6], [2, 2, 0]);
+    bit(h, '#F2B7A7', [4.6, 4.6, 5.6], [9, -1, 0]);
+    [1, -1].forEach((sd) => {
+      bit(h, K, [1.2, 1.5, 1.1], [7.4, 4.6, sd * 3.6], { rough: 0.3 });
+      bit(h, K, [0.8, 1, 0.8], [13.2, 0, sd * 2]);
+      bit(h, K, [2, 1.6, 4.6], [-1, 5, sd * 8]);
+      rod(h, '#E8DFC8', [1, 8, sd * 3.4], [2, 13, sd * 6], 1.2, 0.4);
+    });
+    g.add(h);
+    rod(g, W, [-20, 34, 0], [-27, 22, 0], 0.9);
+    bit(g, K, [2, 3, 2], [-27, 20, 0]);
+    const legs = legsOf(g, [[13, 22, 6], [13, 22, -6], [-13, 22, 6], [-13, 22, -6]], 20, 2.7, W, K);
+    return { g, h, legs, swing(t, k) { legs.forEach(({ l, i }) => { l.rotation.z = Math.sin(t * 9 + i * 1.7) * k; }); } };
+  },
+  sheep() {
+    const g = new L3D.Node();
+    const W = '#F8F6F0';
+    const K = '#2B2A2E';
+    [[0, 24, 0, 12], [-8, 25, 4, 8], [-8, 25, -4, 8], [8, 26, 4, 8], [8, 26, -4, 8], [0, 32, 0, 8], [-11, 27, 0, 7]].forEach(([x, y, z, r]) => bit(g, W, [r, r * 0.86, r * 0.86], [x, y, z], { rough: 1 }));
+    const h = new L3D.Node();
+    h.position.set(16, 33, 0);
+    bit(h, K, [6.6, 5.4, 4.6], [2, 0, 0]);
+    bit(h, W, [5, 4, 5], [-1, 5, 0], { rough: 1 });
+    [1, -1].forEach((sd) => {
+      bit(h, '#FFFFFF', [1, 1.6, 1.3], [5.6, 2, sd * 2.4], { shadow: false });
+      bit(h, '#11161D', [0.6, 0.8, 0.7], [6.5, 2, sd * 2.4], { shadow: false });
+      bit(h, K, [1.4, 1.2, 4], [-0.6, 1, sd * 6], { rx: sd * 0.4 });
+    });
+    g.add(h);
+    const legs = legsOf(g, [[7, 17, 5], [7, 17, -5], [-7, 17, 5], [-7, 17, -5]], 15, 1.9, K, K);
+    return { g, h, legs, swing(t, k) { legs.forEach(({ l, i }) => { l.rotation.z = Math.sin(t * 11 + i * 1.7) * k; }); } };
+  },
+  hen() {
+    const g = new L3D.Node();
+    const W = '#F4EFE6';
+    bit(g, W, [10, 9, 7.6], [0, 17, 0]);
+    bit(g, '#C9803F', [6, 6, 5], [-9, 22, 0], { rz: 0.7 });
+    bit(g, W, [4.6, 7, 4.4], [8, 25, 0]);
+    bit(g, W, [4.4, 4.4, 4], [9.4, 31, 0]);
+    [[8, 36], [10.4, 36.4], [12.4, 35]].forEach(([x, y]) => bit(g, '#E0352B', [1.6, 2.2, 1], [x, y, 0]));
+    bit(g, '#E0352B', [1.4, 2.4, 1.4], [13, 27, 0]);
+    const beak = mesh(geo('hen-beak', () => { const c = L3D.cone(1.7, 5, 8); c.rotateZ(-Math.PI / 2); return c; }), mat('#FFB020', { rough: 0.5 }));
+    beak.position.set(15.4, 30.6, 0);
+    g.add(beak);
+    [1, -1].forEach((sd) => bit(g, '#11161D', [0.7, 1, 0.7], [12, 32.4, sd * 2.9], { shadow: false }));
+    const wings = [1, -1].map((sd) => {
+      const w = new L3D.Node();
+      w.position.set(1, 21, sd * 6.6);
+      bit(w, '#E4D8C4', [6.6, 5, 1.6], [-2, -3.4, sd * 0.8]);
+      g.add(w);
+      return { w, sd };
+    });
+    const legs = legsOf(g, [[1, 10, 3], [1, 10, -3]], 9, 0.9, '#FFB020', '#FFB020');
+    return { g, wings, legs, flap(t, k) { wings.forEach(({ w, sd }) => { w.rotation.x = -sd * (0.2 + k * (1 + Math.sin(t * 22))); }); } };
+  },
+  turtle() {
+    const g = new L3D.Node();
+    const S = '#7FB55A';
+    const shell = mesh(geo('t-shell', () => L3D.ball(1, 18, 9, 0, Math.PI * 2, 0, Math.PI / 2)), mat('#3E7A3C', { rough: 0.55 }));
+    shell.scale.set(15, 12, 12);
+    shell.position.y = 7;
+    g.add(shell);
+    bit(g, '#C9B36A', [14.6, 3, 11.6], [0, 7, 0]);
+    [[0, 18, 0], [8, 14.6, 4], [8, 14.6, -4], [-8, 14.6, 4], [-8, 14.6, -4]].forEach((p) => bit(g, '#5E9A4C', [3.6, 1.6, 3.4], p));
+    const h = new L3D.Node();
+    h.position.set(17, 14, 0);
+    rod(h, S, [-5, -4, 0], [0, 0, 0], 2.4);
+    bit(h, S, [5, 4.4, 4.2], [2, 1.6, 0]);
+    const band = mesh(geo('t-band', () => L3D.tube(4.7, 4.7, 1.6, 18, true)), mat('#FF5F52', { rough: 0.7, side: L3D.DOUBLE }));
+    band.position.set(1.6, 4, 0);
+    h.add(band);
+    [1, -1].forEach((sd) => { bit(h, '#FFFFFF', [1.1, 1.4, 1], [5.4, 2.4, sd * 2]); bit(h, '#11161D', [0.6, 0.9, 0.6], [6.4, 2.4, sd * 2]); });
+    g.add(h);
+    const legs = legsOf(g, [[9, 7, 8], [9, 7, -8], [-9, 7, 8], [-9, 7, -8]], 6, 2.3, S, S);
+    return { g, h, legs, swing(t, k) { legs.forEach(({ l, i }) => { l.rotation.z = Math.sin(t * 26 + (i % 3 ? 0 : Math.PI)) * k; }); } };
+  },
+  pig() {
+    const g = new L3D.Node();
+    const P = '#F4A6B4';
+    bit(g, P, [15, 10.5, 10], [0, 18, 0]);
+    bit(g, P, [8, 7.6, 7.4], [14, 22, 0]);
+    bit(g, '#E98A9C', [2, 3, 3.6], [22, 21, 0]);
+    [1, -1].forEach((sd) => {
+      bit(g, '#8A3F50', [0.6, 1, 0.8], [23.8, 21, sd * 1.4], { shadow: false });
+      bit(g, '#11161D', [0.8, 1.2, 0.8], [19.6, 25, sd * 3.6], { shadow: false });
+      bit(g, '#E98A9C', [2, 3.4, 2.6], [12.6, 29, sd * 4.6], { rx: sd * 0.4 });
+    });
+    const tail = mesh(geo('pig-tail', () => L3D.ring(2.2, 0.6, 6, 14, Math.PI * 1.6)), mat(P));
+    tail.position.set(-16, 21, 0);
+    g.add(tail);
+    const wings = [1, -1].map((sd) => {
+      const w = new L3D.Node();
+      w.position.set(-1, 26, sd * 6);
+      [[0, 7, 6, 9], [-4, 11, 4.6, 7], [4, 12, 3.6, 6]].forEach(([x, z, a, b]) => bit(w, '#FFFFFF', [a, 1, b], [x, 0, sd * z]));
+      g.add(w);
+      return { w, sd };
+    });
+    legsOf(g, [[8, 10, 5], [8, 10, -5], [-8, 10, 5], [-8, 10, -5]], 7, 2.3, P, '#8A3F50');
+    return { g, flap(t) { wings.forEach(({ w, sd }) => { w.rotation.x = -sd * (0.35 + Math.sin(t * 13) * 0.7); }); } };
+  },
+  duck(color = '#F7F4EC', s = 1) {
+    const g = new L3D.Node();
+    const b = new L3D.Node();
+    b.scale.setScalar(s);
+    g.add(b);
+    bit(b, color, [9, 6.6, 6.4], [0, 10, 0]);
+    bit(b, color, [3.6, 3, 3], [-8, 13, 0], { rz: -0.5 });
+    bit(b, color, [3, 5.4, 3], [6, 16, 0]);
+    bit(b, color, [4.4, 4.2, 4], [7, 21, 0]);
+    bit(b, '#FF9A1F', [3.6, 1.1, 2.4], [12, 20, 0], { rough: 0.5 });
+    [1, -1].forEach((sd) => { bit(b, '#11161D', [0.7, 0.9, 0.7], [9.6, 22.4, sd * 2.8], { shadow: false }); bit(b, '#E9E2D2', [5.6, 3.6, 1.4], [-1, 11, sd * 6]); });
+    const legs = legsOf(b, [[0, 4, 2.8], [0, 4, -2.8]], 3, 0.8, '#FF9A1F', '#FF9A1F');
+    return { g, b, legs };
+  },
+  frog() {
+    const g = new L3D.Node();
+    const G = '#4FAE3E';
+    bit(g, G, [6, 4.2, 5], [0, 4, 0]);
+    bit(g, '#DDEBB0', [4.6, 3, 4], [1.6, 3, 0]);
+    bit(g, G, [4.4, 3.2, 4.4], [4, 6.6, 0]);
+    [1, -1].forEach((sd) => {
+      bit(g, G, [1.9, 2, 1.8], [4, 9.6, sd * 2.6]);
+      bit(g, '#FFFFFF', [1.2, 1.4, 1.3], [5, 10, sd * 2.8], { shadow: false });
+      bit(g, '#11161D', [0.6, 0.9, 0.7], [6, 10, sd * 2.8], { shadow: false });
+      bit(g, '#3E9430', [4, 2.4, 1.8], [-3, 2.6, sd * 5], { rz: 0.4 });
+      bit(g, '#3E9430', [1.4, 3, 1.2], [4.6, 2, sd * 4]);
+    });
+    const throat = bit(g, '#EAF2C8', [2.6, 2.4, 2.8], [6.6, 4.2, 0]);
+    return { g, croak(k) { throat.scale.set(2.6 + 2.6 * k, 2.4 + 2.4 * k, 2.8 + 2.4 * k); } };
+  },
+  fish(color = '#FF8A3D') {
+    const g = new L3D.Node();
+    bit(g, color, [8.5, 4.6, 2.6], [0, 0, 0], { rough: 0.35 });
+    bit(g, '#FFE3C4', [6, 2.6, 2.3], [1.6, -1.6, 0], { rough: 0.35 });
+    const tail = new L3D.Node();
+    tail.position.x = -7.6;
+    bit(tail, color, [3.6, 1.8, 0.7], [-2.4, 2.4, 0], { rz: -0.8 });
+    bit(tail, color, [3.6, 1.8, 0.7], [-2.4, -2.4, 0], { rz: 0.8 });
+    g.add(tail);
+    bit(g, color, [3.6, 2.2, 0.7], [-0.6, 4.6, 0], { rz: -0.3 });
+    [1, -1].forEach((sd) => { bit(g, '#FFFFFF', [1.4, 1.5, 0.8], [5, 1.2, sd * 1.9], { shadow: false }); bit(g, '#11161D', [0.8, 0.9, 0.6], [5.3, 1.2, sd * 2.4], { shadow: false }); });
+    return { g, wag(t) { tail.rotation.y = Math.sin(t * 22) * 0.7; } };
+  },
+  ufo() {
+    const g = new L3D.Node();
+    bit(g, '#B9C6D6', [34, 7, 34], [0, 0, 0], { rough: 0.25, metal: 0.6 });
+    bit(g, '#8FA0B5', [22, 6, 22], [0, -3, 0], { rough: 0.3, metal: 0.5 });
+    bit(g, '#22A85A', [5.4, 6, 5.4], [2, 9, 0]);
+    [1, -1].forEach((sd) => bit(g, '#11161D', [1.6, 2.4, 1.6], [6, 10.6, sd * 2.6], { shadow: false }));
+    bit(g, '#BFE6FF', [14, 14, 14], [0, 5, 0], { rough: 0.05, opacity: 0.35, shadow: false });
+    const lamps = Array.from({ length: 8 }, (_, i) => {
+      const a = (i / 8) * Math.PI * 2;
+      return bit(g, '#FFD54A', [2.3, 1.8, 2.3], [Math.cos(a) * 29, 0.6, Math.sin(a) * 29], { emissive: i % 2 ? '#FF5F52' : '#FFD54A', emissiveIntensity: 0.9, shadow: false });
+    });
+    const beam = new L3D.Mesh(geo('ufo-beam', () => { const c = L3D.tube(10, 28, 72, 24, true); c.translate(0, -40, 0); return c; }), L3D.plain({ color: '#BFFFB0', transparent: true, opacity: 0.3, depthWrite: false, additive: true, side: L3D.DOUBLE }));
+    g.add(beam);
+    return { g, lamps, beam };
+  },
+  /** Skateboard; its deck is 6 above the ground. */
+  board(color = '#FF5F52') {
+    const g = new L3D.Node();
+    bit(g, color, [20, 1.2, 6], [0, 5, 0], { rough: 0.5 });
+    [[12, 4], [12, -4], [-12, 4], [-12, -4]].forEach(([x, z]) => bit(g, '#F4F6F8', [2.2, 2.2, 1.4], [x, 2.2, z]));
+    return { g };
+  },
+  /** Large underpants with dots, waist down, legs up. */
+  undies() {
+    const g = new L3D.Node();
+    const W = mat('#FBFBF7', { rough: 0.95, side: L3D.DOUBLE });
+    const body = mesh(geo('und-b', () => { const c = L3D.tube(10.6, 11.4, 13, 26, true); c.translate(0, 0.5, 0); return c; }), W);
+    g.add(body);
+    const top = mesh(geo('und-t', () => L3D.ball(10.6, 22, 7, 0, Math.PI * 2, 0, Math.PI / 2)), W);
+    top.scale.y = 0.4;
+    top.position.y = 7;
+    g.add(top);
+    const band = mesh(geo('und-w', () => L3D.tube(11.8, 11.8, 2.4, 26, true)), mat('#3D8BFF', { rough: 0.8, side: L3D.DOUBLE }));
+    band.position.y = -5.4;
+    g.add(band);
+    [1, -1].forEach((sd) => {
+      const l = mesh(geo('und-l', () => { const c = L3D.tube(7, 5.8, 11, 20, true); c.translate(0, 5.5, 0); return c; }), W);
+      l.position.set(0, 7, sd * 5.6);
+      l.rotation.x = sd * 0.42;
+      g.add(l);
+    });
+    for (let i = 0; i < 12; i += 1) {
+      const a = i * 2.4;
+      bit(g, '#FF3B5C', [1.9, 1.9, 1.9], [Math.cos(a) * 10, (i % 3) * 3.6 - 1.4, Math.sin(a) * 10], { shadow: false });
+    }
+    return { g };
+  },
+  bee() {
+    const g = new L3D.Node();
+    bit(g, '#FFC21F', [3, 2.2, 2.2], [0, 0, 0]);
+    [-1.2, 0.8].forEach((x) => bit(g, '#1B1A1C', [0.6, 2.3, 2.3], [x, 0, 0]));
+    bit(g, '#1B1A1C', [1.5, 1.5, 1.5], [3, 0.3, 0]);
+    const wings = [1, -1].map((sd) => bit(g, '#EAF6FF', [1.5, 0.3, 2.6], [0, 2.4, sd * 2], { opacity: 0.7, shadow: false }));
+    return { g, buzz(t) { wings.forEach((w, i) => { w.rotation.x = (i ? 1 : -1) * Math.sin(t * 60) * 0.7; }); } };
+  },
+  midge() {
+    const g = new L3D.Node();
+    bit(g, '#3A2F3A', [2.4, 1.2, 1.1], [-1.4, 0, 0], { rz: 0.3 });
+    bit(g, '#3A2F3A', [1.2, 1.2, 1.2], [1.2, 0.8, 0]);
+    rod(g, '#3A2F3A', [2, 0.6, 0], [4.8, -1.4, 0], 0.3, 0.12);
+    [1, -1].forEach((sd) => { bit(g, '#FF5F52', [0.6, 0.6, 0.6], [1.8, 1.2, sd * 0.8], { shadow: false }); rod(g, '#3A2F3A', [0, 0, sd * 0.6], [-1, -3.4, sd * 2.8], 0.2); rod(g, '#3A2F3A', [0.8, 0, sd * 0.6], [1.6, -3.2, sd * 2.6], 0.2); });
+    const wings = [1, -1].map((sd) => bit(g, '#EAF6FF', [1.6, 0.3, 3.2], [-0.6, 1.8, sd * 2.4], { opacity: 0.75, shadow: false }));
+    return { g, buzz(t) { wings.forEach((w, i) => { w.rotation.x = (i ? 1 : -1) * Math.sin(t * 70) * 0.8; }); } };
+  },
+  /** Fried egg, flat, yolk up. */
+  egg() {
+    const g = new L3D.Node();
+    [[0, 0, 8], [4, 3, 5], [-4, 3.4, 5], [2, -4, 5]].forEach(([x, z, r]) => bit(g, '#FCFBF5', [r, 0.9, r], [x, 0.5, z], { rough: 0.4 }));
+    bit(g, '#FFB81F', [3.4, 2.4, 3.4], [0, 1.4, 0], { rough: 0.25 });
+    return { g };
+  },
+  boot() {
+    const g = new L3D.Node();
+    rod(g, '#6B4A2E', [0, 0, 0], [0, 13, 0], 4, 4.6);
+    bit(g, '#6B4A2E', [7.6, 4, 4.2], [4.6, 0, 0]);
+    bit(g, '#2A1C12', [8.4, 1.4, 4.6], [4, -3.4, 0]);
+    bit(g, '#4F9A4A', [1.2, 5, 1.8], [-3, 6, 3.4], { rz: 0.3 });
+    return { g };
+  },
+};
+
+/** Passers-by. */
+class Extras3D {
+  /** o = { water, z: lane on the ground, r: half the way, sky: height } */
+  constructor(stage, o = {}) {
+    this.s = stage;
+    this.o = { z: -84, r: 240, sky: 84, ...o };
+    this.made = {};
+    this.cur = null;
+    this.wait = 5;
+    this.last = '';
+    this.POOL = o.water
+      ? { good: ['ufo', 'fin', 'rubber', 'pig'], wind: ['cowfly', 'henfly', 'laundry'], rain: ['ducks', 'fin'], cold: ['surfer', 'cowring'], hot: ['cowring', 'fin'] }
+      : { good: ['ufo', 'pogo', 'hen', 'turtle', 'pig'], wind: ['cowfly', 'henfly', 'laundry'], rain: ['ducks', 'frogs'], cold: ['slide', 'snowman'], hot: ['coolcow', 'tourist'] };
+    this.DUR = { ufo: 11, pogo: 10, hen: 7.5, turtle: 5, pig: 10, cowfly: 5.5, henfly: 6, laundry: 5, ducks: 15, frogs: 11, slide: 6.5, snowman: 8, coolcow: 8.5, tourist: 14, fin: 13, rubber: 13, surfer: 8, cowring: 13 };
+    this.say = sayer(stage.world.scene);
+    stage.world.onWrap.push((dx) => Object.values(this.made).forEach((q) => { q.g.position.x += dx; }));
+  }
+
+  kind() {
+    const m = this.s.mood || {};
+    const l = this.s.look || {};
+    const r = moodReason(m);
+    if (l.snow) return 'cold';
+    if (r) return r;
+    if ( (l.cold || 0) > 0.4) return 'cold';
+    if (l.rain > 0.05) return 'rain';
+    if (l.wind > 34) return 'wind';
+    if ((m.hot || 0) > 0.4) return 'hot';
+    return 'good';
+  }
+
+  start(name) { this.cur = { name, t: 0 }; this.last = name; }
+
+  step(dt, busy) {
+    const { s } = this;
+    const { scene } = s.world;
+    if (scene.said) scene.said.forEach((b) => { b.visible = false; });
+    Object.values(this.made).forEach((q) => { q.g.visible = false; });
+    if (!this.cur) {
+      if (!busy) this.wait -= dt;
+      if (this.wait > 0) return;
+      const pool = this.POOL[this.kind()];
+      const free = pool.filter((n) => n !== this.last);
+      this.start(free[Math.floor(Math.random() * free.length)]);
+    }
+    const c = this.cur;
+    c.t += dt;
+    const u = c.t / this.DUR[c.name];
+    if (u >= 1) { this.cur = null; this.wait = rnd(4, 9); return; }
+    if (!this.made[c.name]) {
+      this.made[c.name] = this[c.name]();
+      scene.add(this.made[c.name].g);
+    }
+    const q = this.made[c.name];
+    q.g.visible = true;
+    const dir = q.dir || 1;
+    const x = s.world.camLook.x + dir * lerp(-this.o.r, this.o.r, u);
+    const z = this.o.z;
+    const y = this.o.water ? s.world.waterAt(x, z) : s.world.heightAt(x, z);
+    q.g.position.set(x, y, z);
+    q.g.rotation.y = dir > 0 ? 0 : Math.PI;
+    q.g.scale.setScalar(this.o.size || 1);
+    q.move(u, s.t, dt, q.g);
+    // Where the people look.
+    this.eye = V3(q.g.position.x, q.g.position.y + 30, z);
+    this.eyeW = hump(Math.abs(u - 0.5), -1, -0.9, 0.12, 0.2);
+  }
+
+  /** Head turn towards the passer-by: [degrees, weight]. */
+  glance(rig) {
+    if (!this.cur || !this.eye || !(this.eyeW > 0.01)) return [0, 0];
+    const l = rig.body.worldToLocal(this.eye.clone());
+    const a = Math.atan2(-(l.z - rig.head.position.z), l.x - rig.head.position.x) / RAD;
+    return [clamp(a, -95, 95), this.eyeW * (Math.abs(a) > 130 ? 0 : 1)];
+  }
+
+  /* ----- the passers-by themselves ----- */
+
+  ufo() {
+    const u = FIG.ufo();
+    const cow = FIG.cow();
+    const g = new L3D.Node();
+    g.add(u.g);
+    g.add(cow.g);
+    cow.g.scale.setScalar(0.75);
+    return {
+      g,
+      move: (f, t) => {
+        g.position.y += this.o.sky + 8 + Math.sin(t * 2) * 4;
+        u.g.rotation.z = Math.sin(t * 1.6) * 0.08;
+        u.g.rotation.y = t * 0.8;
+        u.beam.material.opacity = 0.24 + 0.08 * Math.sin(t * 9);
+        cow.g.position.set(Math.sin(t * 1.3) * 5, -66 + Math.sin(t * 1.9) * 6, 0);
+        cow.g.rotation.set(Math.sin(t * 1.1) * 0.25, Math.sin(t * 0.7) * 0.8, 0.2 + Math.sin(t * 1.5) * 0.2);
+        cow.swing(t, 0.6);
+        if (f > 0.42 && f < 0.58) this.say('Muuuh!', 'Mooo!', this.s.lang, V3(g.position.x + 38, g.position.y - 26, g.position.z + 12));
+      },
+    };
+  }
+
+  pogo() {
+    const s = FIG.sheep();
+    const g = new L3D.Node();
+    const j = new L3D.Node();
+    g.add(j);
+    s.g.position.set(-2, 4, 0);
+    s.g.rotation.z = 0.5;
+    j.add(s.g);
+    rod(j, '#E0453A', [8, -2, 0], [8, 44, 0], 1.2);
+    rod(j, '#2A3445', [8, 43, -8], [8, 43, 8], 1);
+    rod(j, '#2A3445', [8, 6, -6], [8, 6, 6], 1);
+    return {
+      g,
+      move: (f, t) => {
+        const b = Math.abs(Math.sin(t * 4.2));
+        j.position.y = 4 + b * 26;
+        j.rotation.z = Math.sin(t * 4.2) * 0.1;
+        s.swing(t, 0.3);
+        if (b > 0.8 && f > 0.4 && f < 0.6) this.say('Mäh!', 'Baa!', this.s.lang, V3(g.position.x + 30, g.position.y + 76, g.position.z + 8), 28);
+      },
+    };
+  }
+
+  hen() {
+    const h = FIG.hen();
+    const b = FIG.board('#8E5BD0');
+    const g = new L3D.Node();
+    g.add(b.g);
+    h.g.position.y = 6;
+    g.add(h.g);
+    return {
+      g,
+      move: (f, t) => {
+        const jump = Math.max(0, Math.sin((f - 0.42) / 0.16 * Math.PI)) * (f > 0.42 && f < 0.58 ? 1 : 0);
+        b.g.position.y = jump * 26;
+        b.g.rotation.x = jump > 0 ? ((f - 0.42) / 0.16) * Math.PI * 2 : 0;
+        h.g.position.y = 6 + jump * 36;
+        h.g.rotation.z = -0.15 + Math.sin(t * 3) * 0.08;
+        h.flap(t, jump > 0 ? 0.9 : 0.12);
+      },
+    };
+  }
+
+  turtle() {
+    const q = FIG.turtle();
+    const g = new L3D.Node();
+    g.add(q.g);
+    q.g.scale.setScalar(1.25);
+    return {
+      g,
+      move: (f, t, dt) => {
+        q.g.position.y = Math.abs(Math.sin(t * 13)) * 2;
+        q.g.rotation.z = 0.08;
+        q.swing(t, 1);
+        if (Math.random() < dt * 14) this.s.world.puff(V3(g.position.x - 18, g.position.y + 4, g.position.z), V3(-20, 10, 0), 1.6, 0.9, 0.6, '#CDBB98');
+      },
+    };
+  }
+
+  pig() {
+    const p = FIG.pig();
+    const g = new L3D.Node();
+    g.add(p.g);
+    return { g, move: (f, t) => { g.position.y += this.o.sky - 18 + Math.sin(t * 1.7) * 9; p.g.rotation.z = Math.cos(t * 1.7) * 0.18; p.flap(t); } };
+  }
+
+  cowfly() {
+    const c = FIG.cow();
+    const g = new L3D.Node();
+    const k = new L3D.Node();
+    c.g.position.y = -30;
+    k.add(c.g);
+    g.add(k);
+    return {
+      g,
+      dir: -1,
+      move: (f, t) => {
+        g.position.y += this.o.sky * 0.75 + Math.sin(f * 9) * 14;
+        k.rotation.z = -f * 9;
+        k.rotation.x = Math.sin(t * 2) * 0.5;
+        c.swing(t, 0.8);
+        if (f > 0.4 && f < 0.62) this.say('Muuuh!', 'Mooo!', this.s.lang, V3(g.position.x + 34, g.position.y + 26, g.position.z + 10));
+      },
+    };
+  }
+
+  henfly() {
+    const h = FIG.hen();
+    const um = PROPS.umbrella();
+    const g = new L3D.Node();
+    g.add(h.g);
+    um.scale.setScalar(0.8);
+    g.add(um);
+    return {
+      g,
+      dir: -1,
+      move: (f, t) => {
+        g.position.y += this.o.sky * 0.5 + Math.sin(f * 12) * 12;
+        g.rotation.y = 0;
+        h.g.rotation.z = -0.25 + Math.sin(t * 5) * 0.2;
+        um.position.set(6, 22, 6);
+        um.rotation.set(0, 0, -0.5 + Math.sin(t * 5) * 0.2);
+        h.flap(t, 1);
+      },
+    };
+  }
+
+  laundry() {
+    const a = FIG.undies();
+    const g = new L3D.Node();
+    g.add(a.g);
+    const socks = ['#FF7A1A', '#22A85A'].map((c, i) => {
+      const n = new L3D.Node();
+      rod(n, c, [0, 0, 0], [0, 12, 0], 2.6);
+      bit(n, c, [5, 2.6, 2.6], [3, 0, 0]);
+      n.position.set(30 + i * 24, -8 + i * 18, 8);
+      g.add(n);
+      return n;
+    });
+    return {
+      g,
+      dir: -1,
+      move: (f, t) => {
+        g.position.y += this.o.sky * 0.8 + Math.sin(f * 10) * 16;
+        g.rotation.y = 0;
+        a.g.rotation.set(Math.sin(t * 3) * 0.7, t * 2, t * 2.6);
+        socks.forEach((n, i) => { n.rotation.set(t * 3 + i, 0, t * 4 + i * 2); });
+      },
+    };
+  }
+
+  ducks() {
+    const g = new L3D.Node();
+    const mum = FIG.duck('#F7F4EC', 1.45);
+    g.add(mum.g);
+    const um = PROPS.umbrella();
+    um.scale.setScalar(0.62);
+    um.position.set(10, 22, 9);
+    um.rotation.z = -0.1;
+    g.add(um);
+    const kids = [0, 1, 2].map((i) => { const d = FIG.duck('#FFD23F', 0.72); d.g.position.x = -30 - i * 19; g.add(d.g); return d; });
+    return {
+      g,
+      move: (f, t) => {
+        const water = this.o.water;
+        [mum, ...kids].forEach((d, i) => {
+          d.b.rotation.x = Math.sin(t * 8 + i * 1.4) * (water ? 0.05 : 0.14);
+          d.g.position.y = water ? -5 + Math.sin(t * 2 + i) * 1.4 : Math.abs(Math.sin(t * 8 + i * 1.4)) * 1.4;
+          d.legs.forEach(({ l, i: j }) => { l.rotation.z = Math.sin(t * 8 + i * 1.4 + j * Math.PI) * 0.7; });
+        });
+        // The last one always stops to look, then hurries after the others.
+        kids[2].g.position.x = -68 - 26 * hump(f, 0.35, 0.45, 0.5, 0.6);
+        if (f > 0.44 && f < 0.56) this.say('Nak!', 'Quack!', this.s.lang, V3(g.position.x - 84, g.position.y + 34, g.position.z + 8), 24);
+      },
+    };
+  }
+
+  frogs() {
+    const g = new L3D.Node();
+    const list = [0, 1, 2].map((i) => { const q = FIG.frog(); q.g.scale.setScalar(1.7 - i * 0.3); q.g.position.x = -i * 26; g.add(q.g); return q; });
+    return { g, move: (f, t) => { list.forEach((q, i) => { const a = Math.max(0, Math.sin(t * 5 - i * 0.7)); q.g.position.y = a * 24; q.g.rotation.z = Math.cos(t * 5 - i * 0.7) * 0.4 * (a > 0 ? 1 : 0); q.croak(a > 0 ? 0 : 1); }); } };
+  }
+
+  penguin() {
+    const p = new Penguin3D();
+    p.root.children[0].visible = false;
+    p.body.position.set(0, 0, 0);
+    return p;
+  }
+
+  slide() {
+    const g = new L3D.Node();
+    const list = [0, 1, 2].map((i) => {
+      const p = this.penguin();
+      const n = new L3D.Node();
+      p.root.position.set(-18, 9, 0);
+      p.root.rotation.z = -Math.PI / 2;
+      n.add(p.root);
+      n.position.set(-i * 62, 0, (i % 2) * 10);
+      n.scale.setScalar(1 - i * 0.12);
+      g.add(n);
+      return { p, n };
+    });
+    return {
+      g,
+      move: (f, t, dt) => {
+        list.forEach(({ p, n }, i) => {
+          p.arms.forEach(({ a, sd }) => { a.rotation.x = -sd * (0.9 + Math.sin(t * 9 + i) * 0.4); });
+          n.position.y = Math.max(0, Math.sin(t * 2.4 - i * 0.8)) * 12;
+          n.rotation.z = Math.cos(t * 2.4 - i * 0.8) * 0.14;
+          if (Math.random() < dt * 9) this.s.world.puff(V3(g.position.x - i * 62 - 22, g.position.y + 4, g.position.z), V3(-16, 12, 0), 1.4, 0.9, 0.7, '#FFFFFF');
+        });
+      },
+    };
+  }
+
+  snowman() {
+    const g = new L3D.Node();
+    const s = snowman3D();
+    s.scale.setScalar(0.82);
+    s.position.y = 4;
+    g.add(s);
+    [1, -1].forEach((sd) => { rod(g, '#E0453A', [-34, 2, sd * 9], [34, 2, sd * 9], 1.7); rod(g, '#E0453A', [34, 2, sd * 9], [42, 8, sd * 9], 1.7); });
+    return {
+      g,
+      move: (f, t, dt) => {
+        s.rotation.z = Math.sin(t * 3) * 0.12;
+        g.rotation.z = Math.sin(t * 2) * 0.06;
+        if (Math.random() < dt * 14) this.s.world.puff(V3(g.position.x - 30, g.position.y + 4, g.position.z), V3(-20, 14, 0), 1.8, 0.9, 0.7, '#FFFFFF');
+        if (f > 0.42 && f < 0.6) this.say('Juhuuu!', 'Woohoo!', this.s.lang, V3(g.position.x + 40, g.position.y + 92, g.position.z + 10));
+      },
+    };
+  }
+
+  coolcow() {
+    const c = FIG.cow();
+    const b = FIG.board('#22A8C8');
+    const g = new L3D.Node();
+    b.g.scale.set(1.35, 1.2, 1.5);
+    g.add(b.g);
+    c.g.position.y = 7;
+    g.add(c.g);
+    shades(c.h, 8.6, 4.6, 3.6, 2.6);
+    return { g, move: (f, t) => { c.g.rotation.x = Math.sin(t * 2.2) * 0.1; c.h.rotation.z = Math.sin(t * 5) * 0.12; c.swing(t * 0.3, 0.12); } };
+  }
+
+  tourist() {
+    const g = new L3D.Node();
+    const p = this.penguin();
+    g.add(p.root);
+    shades(p.body, 8.2, 39.6, 3, 2.4);
+    const bag = new L3D.Node();
+    bit(bag, '#8A5A34', [9, 7, 4], [0, -10, 0]);
+    rod(bag, '#5A3A22', [-3, -3, 0], [3, -3, 0], 0.8);
+    g.add(bag);
+    return {
+      g,
+      move: (f, t) => {
+        p.body.rotation.x = Math.sin(t * 7) * 0.13;
+        p.arms.forEach(({ a, sd }) => { a.rotation.x = -sd * 0.35; });
+        bag.position.set(2, 17 + Math.sin(t * 7), 17);
+        bag.rotation.z = Math.sin(t * 7) * 0.12;
+        if (f > 0.44 && f < 0.56) this.say('Zu heiß!', 'Too hot!', this.s.lang, V3(g.position.x + 34, g.position.y + 60, g.position.z + 10), 36);
+      },
+    };
+  }
+
+  fin() {
+    const g = new L3D.Node();
+    const o = new L3D.Outline(8);
+    o.moveTo(-14, 0);
+    o.quadraticCurveTo(-4, 18, -12, 30);
+    o.quadraticCurveTo(10, 24, 16, 0);
+    const m = mesh(L3D.extrude(o, 1.6, 0.8, 2), mat('#6F8296', { rough: 0.4 }));
+    m.position.set(0, -4, -0.8);
+    g.add(m);
+    // The shark swims with a snorkel and goggles.
+    bit(g, '#6F8296', [26, 7, 12], [16, -4, 0], { rough: 0.4 });
+    [1, -1].forEach((sd) => { bit(g, '#BFE6FF', [3, 3, 3], [32, 3, sd * 5], { rough: 0.1 }); bit(g, '#11161D', [1.4, 1.6, 1.4], [34, 3.6, sd * 5.4]); });
+    rod(g, '#FF7A1A', [28, 0, 11], [22, 26, 11], 1.4);
+    bit(g, '#FFC107', [2, 2, 2], [22, 27, 11]);
+    return {
+      g,
+      move: (f, t, dt) => {
+        g.position.y += Math.sin(t * 1.6) * 3 - 2;
+        g.rotation.y = Math.sin(t * 1.2) * 0.25;
+        if (this.s.foam && Math.random() < dt * 7) this.s.foam.emit(g.position.x - 14, g.position.z, -10, 0, rnd(4, 8), 1.4);
+        if (Math.sin(t * 1.4) > 0.8 && Math.random() < dt * 40) this.s.drops.emit(V3(g.position.x + 22, g.position.y + 28, g.position.z + 11), V3(rnd(-10, 10), rnd(60, 100), rnd(-10, 10)), 0.7, 1.4, SEA_Y);
+      },
+    };
+  }
+
+  rubber() {
+    const g = new L3D.Node();
+    const d = FIG.duck('#FFD23F', 3.4);
+    d.legs.forEach(({ l }) => { l.visible = false; });
+    g.add(d.g);
+    d.g.position.y = -20;
+    const kid = this.penguin();
+    kid.root.scale.setScalar(0.7);
+    kid.root.position.set(-6, 32, 0);
+    g.add(kid.root);
+    return { g, move: (f, t) => { g.rotation.z = Math.sin(t * 1.5) * 0.08; kid.pose(t, hump(f, 0.3, 0.36, 0.64, 0.7)); } };
+  }
+
+  surfer() {
+    const g = new L3D.Node();
+    bit(g, '#FF5F52', [40, 1.8, 10], [0, 1, 0], { rough: 0.35 });
+    bit(g, '#FFFFFF', [30, 1.9, 2.2], [0, 1.4, 0], { rough: 0.35 });
+    const p = this.penguin();
+    p.root.position.y = 2;
+    g.add(p.root);
+    return {
+      g,
+      move: (f, t, dt) => {
+        g.position.y += 2 + Math.abs(Math.sin(t * 1.7)) * 9;
+        g.rotation.z = Math.cos(t * 1.7) * 0.2;
+        p.body.rotation.x = Math.sin(t * 3) * 0.2;
+        p.arms.forEach(({ a, sd }) => { a.rotation.x = -sd * (1.4 + Math.sin(t * 5 + sd) * 0.3); });
+        if (this.s.foam && Math.random() < dt * 12) this.s.foam.emit(g.position.x - 36, g.position.z, -20, rnd(-6, 6), rnd(5, 9), 1.3);
+      },
+    };
+  }
+
+  cowring() {
+    const g = new L3D.Node();
+    const c = FIG.cow();
+    c.g.position.y = -20;
+    g.add(c.g);
+    shades(c.h, 8.6, 4.6, 3.6, 2.6);
+    const r = mesh(geo('swimring', () => { const q = L3D.ring(23, 6.6, 12, 32); q.rotateX(Math.PI / 2); return q; }), mat('#FF9BB3', { rough: 0.35 }));
+    r.position.y = 4;
+    r.scale.z = 0.8;
+    g.add(r);
+    [0, 1, 2, 3].forEach((i) => { const a = i * 1.57 + 0.7; bit(g, '#FFFFFF', [5, 6.9, 5], [Math.cos(a) * 23, 4, Math.sin(a) * 18.4], { rough: 0.35 }); });
+    return { g, move: (f, t) => { g.rotation.z = Math.sin(t * 1.3) * 0.08; g.rotation.y = 0.3 + Math.sin(t * 0.5) * 0.4; c.h.rotation.z = Math.sin(t * 2.5) * 0.1; } };
+  }
+}
+
+/** Which comedy plays, and for how long; two kinds take turns. */
+const ACT_LEN = { lean: 12.5, frog: 12, copy: 13.4, melt: 11, undies: 11.6, snorkel: 11.4, breath: 11, mosquito: 12, shower: 13.4, fish: 12.4, slap: 11, snowpile: 12, fan: 12.6, egg: 13, poppins: 12.5, eggbald: 13, snowball: 12 };
+function gagStep(fig, now, dt) {
+  if (!now || !fig.GAG[now]) { fig.gag = null; fig.gagT = 0; return; }
+  const act = fig.ACT && fig.ACT[now];
+  if (!fig.gag || fig.gag.replace('2', '') !== now) {
+    fig.gag = act && (fig.gagFirst2 ?? Math.random() < 0.5) ? `${now}2` : now;
+    fig.gagT = 0;
+    return;
+  }
+  fig.gagT += dt;
+  const len = fig.gag === now ? fig.GAG[now] : ACT_LEN[act];
+  if (fig.gagT >= len) {
+    fig.gagT -= len;
+    fig.gag = act && fig.gag === now ? `${now}2` : now;
+  }
+}
+/** The kind of weather a comedy belongs to. */
+const gagKind = (g) => (g ? g.replace('2', '') : null);
+/** True while an act has the person to itself. */
+const acting = (fig) => {
+  if (!fig.gag || !fig.gag.endsWith('2')) return false;
+  const len = ACT_LEN[fig.ACT[gagKind(fig.gag)]];
+  return fig.gagT > 0.7 && fig.gagT < len - 0.9;
+};
+
+/** Deep knee bend, d = 0..1. */
+function squat3(d, lean = 34) {
+  const P = standPose3();
+  P.hip = [-9 * d, -STAND_HIP + 23 * d];
+  P.shoulder = rotAround([P.hip[0], P.hip[1] - LEG.torso], P.hip, lean * d);
+  P.head = rotAround([P.hip[0] + 1.4, P.hip[1] - LEG.torso - 10.5], P.hip, lean * d * 0.8);
+  P.ankle = [3, -3];
+  P.ankle2 = [-2, -3];
+  P.footAng = 0;
+  P.footAng2 = 0;
+  P.knee = kneeOf(P.hip, P.ankle);
+  P.knee2 = kneeOf(P.hip, P.ankle2);
+  armTo(P, true, [P.shoulder[0] + 6, P.shoulder[1] + 22]);
+  armTo(P, false, [P.shoulder[0] + 6, P.shoulder[1] + 22]);
+  return P;
+}
+
+class Acts3D {
+  constructor(stage) {
+    this.s = stage;
+    this.p = {};
+    this.c = null;
+    this.say = sayer(stage.world.scene);
+  }
+
+  /** A prop, made when it is needed for the first time. */
+  prop(name, make, parent) {
+    if (!this.p[name]) {
+      const q = make();
+      const n = q.g ? q : { g: q };
+      (parent || this.s.world.scene).add(n.g);
+      this.p[name] = n;
+    }
+    this.p[name].g.visible = true;
+    return this.p[name];
+  }
+
+  /**
+   * Plays the act of the running comedy, or the one named in o.act at the
+   * time o.at. Returns the new pose; done() then finishes the person.
+   */
+  run(rig, P, X, dt, o = {}) {
+    const { s } = this;
+    if (!o.more) Object.values(this.p).forEach((q) => { q.g.visible = false; });
+    const second = s.gag && s.gag.endsWith('2');
+    const name = o.act || (second ? s.ACT[gagKind(s.gag)] : null);
+    this.c = null;
+    if (!name) {
+      if (!o.noLook && !s.gag && s.extras) {
+        const [a, w] = s.extras.glance(rig);
+        if (w > 0) X.headYaw = lerp(X.headYaw || 0, a, w * 0.85);
+      }
+      return P;
+    }
+    const c = { rig, P, X, dt, t: s.t, sit: false, floor: 0, tilt: 0, y: 0, dx: 0, sx: 1, sy: 1, yaw: 0, mouth: null, eyes: undefined, soaked: 0, bare: false, nose: 0, dizzy: 0, lo: 0, hi: 0, up: 0, ...o };
+    this.c = c;
+    this[name](c, o.act ? o.at : s.gagT);
+    return c.P;
+  }
+
+  /** Mixes another posture in: fn changes a copy and the hands' depth. */
+  mix(c, k, fn) {
+    if (k <= 0) return;
+    const C = clonePose(c.P);
+    const Z = { handZ: c.X.handZ ?? SHO_W + 0.6, hand2Z: c.X.hand2Z ?? -SHO_W - 0.6 };
+    const N = { ...Z };
+    const D = fn(C, N) || C;
+    c.P = blendTo(c.P, D, k);
+    c.X.handZ = lerp(Z.handZ, N.handZ, k);
+    c.X.hand2Z = lerp(Z.hand2Z, N.hand2Z, k);
+  }
+
+  /** After the person was placed and drawn: turn, squash, face, stars. */
+  done(rig) {
+    const { c, s } = this;
+    if (!c) { if (this.was) { rig.root.scale.setScalar(1); rig.root.rotation.z = 0; if (rig.redNose) rig.redNose.visible = false; this.was = false; } return; }
+    this.was = true;
+    rig.root.rotation.y += c.yaw;
+    rig.root.rotation.z = c.tilt;
+    rig.root.position.y += c.y;
+    rig.root.position.x += c.dx;
+    rig.root.scale.set(c.sx, c.sy, c.sx);
+    if (c.mouth) Stage3D.prototype.face.call(s, rig, c.mouth, c.eyes);
+    if (c.eyes !== undefined) rig.setEyes(c.eyes);
+    if (rig.redNose) {
+      rig.redNose.visible = c.nose > 0.02;
+      if (c.nose > 0.02) rig.redNose.scale.setScalar(1.6 + 1.6 * c.nose);
+    }
+    if (c.after) c.after();
+    if (c.dizzy > 0.1) {
+      for (let i = 0; i < 3; i += 1) {
+        const q = this.prop(`star${i}`, () => { const b = textSprite('★', '#FFD54A'); b.scale.setScalar(8); return b; }).g;
+        const a = c.t * 5 + (i * Math.PI * 2) / 3;
+        const h = rig.head.getWorldPosition(V3());
+        q.position.set(h.x + Math.cos(a) * 13, h.y + 13 * c.sy, h.z + Math.sin(a) * 13);
+      }
+    }
+  }
+
+  /** World place of a point in the person's own side view. */
+  at(c, p, z = 0) { return c.rig.body.localToWorld(V3(p[0], -p[1], z)); }
+
+  dust(p, n, color = '#CDBB98', spread = 40) {
+    for (let i = 0; i < n; i += 1) this.s.world.puff(p.clone().add(V3(rnd(-spread, spread) * 0.6, rnd(0, 4), rnd(-6, 6))), V3(rnd(-spread, spread), rnd(6, 26), rnd(-10, 10)), rnd(1.4, 2.6), 1.1, 0.7, color);
+  }
+
+  once(key, on, fn) {
+    if (!this.did) this.did = {};
+    if (on && !this.did[key]) { this.did[key] = true; fn(); }
+    if (!on) this.did[key] = false;
+  }
+
+  /* ------------------------------ storm ------------------------------ */
+
+  /** Leans on the wind like on a wall. Then the wind stops. */
+  lean(c, gt) {
+    const inW = ramp(gt, 1.1, 2.8);
+    const fall = clamp((gt - 8) / 0.5, 0, 1) ** 2;
+    const up = ramp(gt, 10, 10.7);
+    const slant = 0.74 + 0.05 * wobble(c.t * 1.4, 2) * (gt < 7.4 ? 1 : 0);
+    c.tilt = -lerp(slant * inW, 1.52, fall) * (1 - up);
+    c.y = 7 * fall * (1 - up);
+    c.hi = 60 * inW * (1 - ramp(gt, 11, 12));
+    const plank = inW * (1 - ramp(gt, 10, 10.6));
+    this.mix(c, plank, (C, Z) => {
+      const D = standPose3();
+      const wave = gt > 7.6 && gt < 8.3 ? Math.sin(c.t * 24) * 12 : 0;
+      const lying = ramp(gt, 8.1, 8.45);
+      D.headTilt = lerp(-24, -8, lying);
+      armTo(D, true, lerpPt([D.shoulder[0] - 14, D.shoulder[1] + 18 + wave], [D.head[0] + 6, D.head[1] - 12], lying));
+      armTo(D, false, lerpPt([D.shoulder[0] - 12, D.shoulder[1] + 20 - wave], [D.head[0] + 6, D.head[1] - 12], lying));
+      Z.handZ = 15;
+      Z.hand2Z = -15;
+      return D;
+    });
+    this.mix(c, hump(gt, 10, 10.4, 10.8, 11.6), (C, Z) => { const D = squat3(1, 60); armTo(D, true, [D.shoulder[0] + 8, -4]); armTo(D, false, [D.shoulder[0] + 6, -4]); Z.handZ = 9; Z.hand2Z = -9; return D; });
+    this.once('lean', gt > 8.45, () => this.dust(this.at(c, [0, 0]).add(V3(46, 2, 0)), 9));
+    c.mouth = gt < 7.5 ? 'smile' : gt < 10 ? 'open' : 'frown';
+    c.eyes = gt > 8.5 && gt < 9.6 ? 0.1 : undefined;
+    c.dizzy = hump(gt, 8.5, 8.7, 11, 11.5);
+  }
+
+  /** Someone's underpants, right in the face. */
+  undies(c, gt) {
+    const H = () => c.rig.head.position;
+    const on = gt > 2.4 && gt < 6.3;
+    const grope = hump(gt, 2.7, 3.1, 5.5, 5.9);
+    const pull = hump(gt, 5.6, 6.1, 8.3, 8.8);
+    this.mix(c, grope, (C, Z) => {
+      bend(C, 5 * Math.sin(c.t * 3));
+      armTo(C, true, [C.shoulder[0] + 21 + Math.sin(c.t * 5) * 3, C.shoulder[1] - 1 + Math.sin(c.t * 4) * 7]);
+      armTo(C, false, [C.shoulder[0] + 20 - Math.sin(c.t * 5) * 3, C.shoulder[1] - Math.sin(c.t * 4) * 7]);
+      Z.handZ = 9 + Math.sin(c.t * 3) * 6;
+      Z.hand2Z = -9 + Math.sin(c.t * 3) * 6;
+    });
+    const off = ramp(gt, 6.2, 6.8);
+    const show = ramp(gt, 6.8, 7.3);
+    this.mix(c, pull, (C, Z) => {
+      const a = [C.head[0] + 5, C.head[1] + 3];
+      const b = [C.head[0] + 9, C.head[1] - 13];
+      const d = [C.shoulder[0] + 21, C.shoulder[1] - 2];
+      const h = lerpPt(lerpPt(a, b, off), d, show);
+      armTo(C, true, h);
+      armTo(C, false, h);
+      C.headTilt = 6 * show;
+      Z.handZ = 11;
+      Z.hand2Z = -11;
+    });
+    this.mix(c, hump(gt, 9.4, 9.9, 10.2, 10.8), (C, Z) => { armTo(C, true, [C.head[0] + 5, C.head[1] - 9]); Z.handZ = 6; });
+    c.bare = gt > 2.3 && gt < 10;
+    c.mouth = gt < 2.2 ? 'frown' : gt < 9 ? 'open' : 'frown';
+    c.after = () => {
+      if (on) {
+        const u = this.prop('undiesOn', FIG.undies, c.rig.head).g;
+        u.position.set(0, 0.5, 0);
+        u.rotation.set(0, 0, 0.12 + Math.sin(c.t * 7) * 0.05);
+        return;
+      }
+      if (gt < 1.5 || gt > 10.4) return;
+      const u = this.prop('undiesFly', FIG.undies).g;
+      const hd = c.rig.body.localToWorld(H().clone());
+      if (gt < 2.4) {
+        const f = (gt - 1.5) / 0.9;
+        u.position.set(hd.x + 170 * (1 - f), hd.y + 26 * (1 - f) + Math.sin(f * 7) * 9 * (1 - f), hd.z);
+        u.rotation.set(f * 5, f * 4, (1 - f) * 9);
+      } else {
+        const a = c.rig.arm.n.hand.getWorldPosition(V3()).add(c.rig.arm.f.hand.getWorldPosition(V3())).multiplyScalar(0.5);
+        const f = Math.max(0, gt - 8.4);
+        if (!f) this.letGo = a.clone();
+        const q = f ? this.letGo : a;
+        u.position.set(q.x - f * 60 - f * f * 60, q.y + f * 40 + 2, q.z - f * 14);
+        u.rotation.set(f * 3, 0, f * 7);
+      }
+    };
+  }
+
+  /** Flying fish, one after the other. */
+  slap(c, gt) {
+    const hit = (a) => (gt > a ? Math.exp(-(gt - a) * 3) : 0);
+    const h1 = hit(2.5);
+    const h3 = hit(7.4);
+    const duck = hump(gt, 4.4, 4.75, 5.4, 5.9);
+    this.mix(c, Math.max(h1, h3), (C, Z) => {
+      bend(C, -14);
+      C.headTilt = -26;
+      armTo(C, true, [C.shoulder[0] + 15, C.shoulder[1] - 8]);
+      armTo(C, false, [C.shoulder[0] + 13, C.shoulder[1] - 10]);
+      Z.handZ = 15;
+      Z.hand2Z = -15;
+    });
+    this.mix(c, duck, (C, Z) => {
+      bend(C, 34);
+      C.headTilt = 20;
+      armTo(C, true, [C.head[0] + 4, C.head[1] - 7]);
+      armTo(C, false, [C.head[0], C.head[1] - 7]);
+      Z.handZ = 6;
+      Z.hand2Z = -6;
+    });
+    this.mix(c, hump(gt, 5.9, 6.3, 7, 7.3), (C, Z) => { armTo(C, true, [C.shoulder[0] + 16, C.shoulder[1] - 3]); Z.handZ = 8; });
+    c.mouth = gt < 2.4 ? 'frown' : gt < 4.4 ? 'open' : gt > 5.8 && gt < 7.4 ? 'laugh' : gt > 7.4 ? 'open' : 'frown';
+    c.eyes = h1 > 0.3 || h3 > 0.3 ? 0.1 : undefined;
+    c.soaked = gt > 2.5 ? 1 : 0.4;
+    c.dizzy = hump(gt, 7.5, 7.7, 9.6, 10.2);
+    c.after = () => {
+      const hd = c.rig.head.getWorldPosition(V3());
+      [[2.5, '#5FA8D8', 1], [5.05, '#FF8A3D', 0], [7.4, '#C85BB0', 1]].forEach(([at, col, hits], i) => {
+        const d = gt - at;
+        if (d < -0.8 || d > 1.3) return;
+        const q = this.prop(`flyfish${i}`, () => FIG.fish(col));
+        q.g.scale.setScalar(i === 2 ? 1.6 : 1.1);
+        q.wag(c.t);
+        if (d < 0 || !hits) {
+          if (!hits && !this.over) this.over = hd.clone();
+          const b = hits ? hd : this.over;
+          q.g.position.set(b.x + 12 - d * 210, b.y + (hits ? 0 : 6) - 40 * d * d + 6 * Math.abs(d), b.z);
+          q.g.rotation.set(0, Math.PI, d * 0.6);
+        } else {
+          q.g.position.set(hd.x + 12 + d * 26, hd.y + 30 * d - 190 * d * d, hd.z + 16 * d);
+          q.g.rotation.set(0, Math.PI, d * 8);
+          this.once(`slap${i}`, true, () => { for (let j = 0; j < 14; j += 1) this.s.drops.emit(hd.clone().add(V3(9, 0, 0)), V3(rnd(-30, 80), rnd(0, 100), rnd(-60, 60)), 0.7, 1.4, hd.y - 60); });
+        }
+      });
+      if (gt < 4) this.over = null;
+      if (gt < 1) { this.once('slap0', false); this.once('slap2', false); }
+    };
+  }
+
+  /* ------------------------------ rain ------------------------------ */
+
+  /** A frog moves in on his head. */
+  frog(c, gt) {
+    c.mouth = gt < 3.4 ? 'frown' : gt < 6.4 ? 'open' : gt < 9.2 ? 'frown' : 'smile';
+    const sneak = ramp(gt, 4.8, 6.2) * (1 - ramp(gt, 7.2, 7.7));
+    const smack = hump(gt, 6.3, 6.45, 6.9, 7.2);
+    const sits = hump(gt, 3.4, 3.8, 9.2, 9.5);
+    c.P.headTilt = lerp(c.P.headTilt || 0, -12, sits);
+    this.mix(c, sneak, (C, Z) => {
+      C.headTilt = lerp(-12, 10, smack);
+      armTo(C, true, lerpPt([C.head[0] + 14, C.head[1] - 12], [C.head[0] + 2, C.head[1] - 9.6], smack));
+      Z.handZ = lerp(10, 2, smack);
+    });
+    if (gt > 9.3) c.X.headYaw = -130 * hump(gt, 9.4, 9.9, 10.9, 11.5);
+    c.dizzy = hump(gt, 6.45, 6.6, 7.6, 8);
+    c.soaked = 0.6;
+    c.lo = 20 * ramp(gt, 9, 9.8);
+    c.after = () => {
+      if (gt > 11.2) return;
+      const q = this.prop('frog', FIG.frog, c.rig.body);
+      q.g.scale.setScalar(1.25);
+      const h = c.rig.head.position;
+      const top = [h.x - 1, h.y + 8.2];
+      let x;
+      let y;
+      let face = 0;
+      let croak = 0;
+      const hopTo = (a, b, u, n, hi) => { const w = clamp(u, 0, 0.9999) * n; const i = Math.floor(w); const f = w - i; return [lerp(a, b, (i + ease(f)) / n), Math.abs(Math.sin(f * Math.PI)) * hi]; };
+      if (gt < 3) { [x, y] = hopTo(110, 28, gt / 3, 4, 12); face = Math.PI; } else if (gt < 3.5) {
+        const f = (gt - 3) / 0.5;
+        x = lerp(28, top[0], f);
+        y = lerp(0, top[1], f) + Math.sin(f * Math.PI) * 18;
+        face = Math.PI * (1 - f);
+      } else if (gt < 9.2) {
+        const f = clamp((gt - 6.32) / 0.75, 0, 1);
+        [x, y] = top;
+        y += Math.sin(f * Math.PI) * 26;
+        croak = Math.max(hump(gt, 4, 4.2, 4.9, 5.1), hump(gt, 7.6, 7.8, 8.6, 8.9)) * (0.6 + 0.4 * Math.sin(c.t * 14));
+        if (croak > 0.1) this.say('Quak!', 'Ribbit!', this.s.lang, c.rig.head.localToWorld(V3(20, 24, 4)), 28);
+      } else if (gt < 9.8) {
+        const f = (gt - 9.2) / 0.6;
+        x = lerp(top[0], -36, f);
+        y = lerp(top[1], 0, f * f) + Math.sin(f * Math.PI) * 12;
+        face = Math.PI;
+      } else { [x, y] = hopTo(-36, -120, (gt - 9.8) / 1.4, 3, 12); face = Math.PI; }
+      q.croak(croak);
+      q.g.position.set(x, y, 0);
+      q.g.rotation.y = face;
+    };
+  }
+
+  /** Enough water for a swim: goggles, snorkel, breast stroke. */
+  snorkel(c, gt) {
+    const wear = gt > 2.2 && gt < 10;
+    this.mix(c, Math.max(hump(gt, 1.3, 2, 2.4, 2.9), hump(gt, 9.4, 9.9, 10.1, 10.7)), (C, Z) => {
+      armTo(C, true, [C.head[0] + 9, C.head[1] - 1]);
+      armTo(C, false, [C.head[0] + 9, C.head[1] - 1]);
+      Z.handZ = 7;
+      Z.hand2Z = -7;
+    });
+    const u = ((gt - 2.8) / 1.45) % 1;
+    this.mix(c, hump(gt, 2.7, 3.2, 9, 9.5), (C, Z) => {
+      if (!c.astride) bend(C, 9);
+      const h = keyed([[0, [7, 4]], [0.32, [25, -2]], [0.72, [6, 1]], [1, [7, 4]]], u, lerpPt);
+      const z = keyed([[0, 2], [0.32, 3], [0.62, 26], [0.8, 20], [1, 2]], u, lerp);
+      armTo(C, true, [C.shoulder[0] + h[0], C.shoulder[1] + h[1]]);
+      armTo(C, false, [C.shoulder[0] + h[0], C.shoulder[1] + h[1]]);
+      Z.handZ = z;
+      Z.hand2Z = -z;
+      C.headTilt = -8 + Math.sin(u * Math.PI * 2) * 6;
+    });
+    c.mouth = gt < 2.2 ? 'frown' : wear ? 'smile' : 'frown';
+    c.soaked = 1;
+    c.after = () => {
+      if (wear) {
+        this.prop('mask', () => {
+          const g = new L3D.Node();
+          bit(g, '#FFC107', [2.4, 4.4, 7], [6.6, 1.6, 0], { rough: 0.4 });
+          bit(g, '#BFE9FF', [1.6, 3.4, 5.8], [8.4, 1.7, 0], { rough: 0.05, metal: 0.2 });
+          const strap = mesh(geo('m-strap', () => L3D.tube(9.2, 9.2, 1.8, 26, true)), mat('#1B2230', { side: L3D.DOUBLE }));
+          strap.position.set(-0.4, 1.8, 0);
+          g.add(strap);
+          rod(g, '#FF5F52', [7, -4.4, 5], [2, -2, 10], 1);
+          rod(g, '#FF5F52', [2, -2, 10], [-3, 19, 10.4], 1.2);
+          bit(g, '#FFFFFF', [1.7, 2, 1.7], [-3.2, 20, 10.4]);
+          return g;
+        }, c.rig.head);
+        if (gt > 3 && Math.random() < c.dt * 7) this.s.world.puff(c.rig.head.localToWorld(V3(-3, 22, 10.4)), V3(rnd(-5, 5), 24, 0), 0.7, 1.1, 0.8, '#D9F0FF');
+      }
+      if (gt > 4.4 && gt < 7.8) {
+        const f = (gt - 4.4) / 3.4;
+        const q = this.prop('swimfish', () => FIG.fish('#FF8A3D'));
+        const hd = c.rig.head.getWorldPosition(V3());
+        q.wag(c.t);
+        q.g.scale.setScalar(1.3);
+        q.g.position.set(hd.x + lerp(150, -170, f), hd.y + 4 + Math.sin(f * 11) * 6, hd.z - 24);
+        q.g.rotation.set(0, Math.PI, 0);
+        if (f > 0.36 && f < 0.62) this.say('Blubb', 'Blub', this.s.lang, V3(q.g.position.x + 2, q.g.position.y + 20, hd.z - 10), 24);
+      }
+    };
+    if (gt > 4.6 && gt < 7.4) c.X.headYaw = lerp(20, 130, ramp(gt, 5.2, 6.8)) * hump(gt, 4.6, 5, 6.9, 7.4);
+  }
+
+  /** Free shower: cap, foam, back brush and a song. */
+  shower(c, gt) {
+    const cap = gt > 1.9 && gt < 12.2;
+    const foam = ramp(gt, 2.4, 6) * (1 - ramp(gt, 10, 11.4));
+    this.mix(c, Math.max(hump(gt, 1.2, 1.8, 2.1, 2.6), hump(gt, 11.6, 12, 12.3, 12.9)), (C, Z) => {
+      armTo(C, true, [C.head[0] + 2, C.head[1] - 9]);
+      armTo(C, false, [C.head[0], C.head[1] - 9]);
+      Z.handZ = 7;
+      Z.hand2Z = -7;
+    });
+    this.mix(c, hump(gt, 2.5, 3, 5.8, 6.3), (C, Z) => {
+      // One arm up, the sponge goes round.
+      armTo(C, false, [C.head[0] - 1, C.head[1] - 14]);
+      Z.hand2Z = -15;
+      armTo(C, true, [C.shoulder[0] + 9 + Math.cos(c.t * 7) * 2, C.shoulder[1] + 11 + Math.sin(c.t * 7) * 5]);
+      Z.handZ = -2 + Math.cos(c.t * 7) * 3;
+      C.headTilt = -6 + Math.sin(c.t * 4) * 5;
+    });
+    const back = hump(gt, 6.2, 6.8, 9.4, 9.9);
+    const saw = Math.sin(c.t * 8);
+    this.mix(c, back, (C, Z) => {
+      bend(C, 7 + saw * 2);
+      armTo(C, true, [C.shoulder[0] + 3, C.shoulder[1] - 13 + saw * 3]);
+      Z.handZ = 13;
+      armTo(C, false, [C.hip[0] + 5, C.hip[1] - 4]);
+      Z.hand2Z = -13;
+      C.headTilt = -10 + Math.sin(c.t * 4) * 6;
+    });
+    this.mix(c, hump(gt, 9.8, 10.3, 11.3, 11.8), (C, Z) => {
+      C.headTilt = -26;
+      armTo(C, true, [C.shoulder[0] + 9, C.shoulder[1] - 10]);
+      armTo(C, false, [C.shoulder[0] + 9, C.shoulder[1] - 10]);
+      Z.handZ = 24;
+      Z.hand2Z = -24;
+    });
+    c.bare = cap;
+    c.soaked = 1;
+    c.mouth = gt < 1.9 ? 'frown' : Math.sin(c.t * 5) + Math.sin(c.t * 8.3) > 0 ? 'laugh' : 'smile';
+    c.after = () => {
+      if (cap) {
+        this.prop('cap', () => {
+          const g = new L3D.Node();
+          bit(g, '#FF9BC4', [10.4, 7.6, 10.2], [-1, 6, 0], { rough: 0.4 });
+          const rim = mesh(geo('cap-rim', () => { const r = L3D.ring(9, 1.3, 7, 26); r.rotateX(Math.PI / 2); return r; }), mat('#FFFFFF', { rough: 0.6 }));
+          rim.position.set(-0.4, 3.6, 0);
+          g.add(rim);
+          for (let i = 0; i < 9; i += 1) { const a = i * 2.4; const e = 0.35 + (i % 3) * 0.35; bit(g, '#FFFFFF', [1.5, 1.5, 1.5], [-1 + Math.cos(a) * Math.cos(e) * 9.8, 6 + Math.sin(e) * 7.1, Math.sin(a) * Math.cos(e) * 9.6], { shadow: false }); }
+          return g;
+        }, c.rig.head);
+      }
+      if (foam > 0.02) {
+        const f = this.prop('foam', () => {
+          const g = new L3D.Node();
+          [[7, 18, 4], [8, 13, -3], [7, 9, 5], [2, 24, 9], [2, 24, -9], [-6, 18, 4], [-6, 12, -4], [6, 21, -5], [-2, 23, 5]].forEach(([x, y, z], i) => {
+            bit(g, '#FFFFFF', [3.4, 3, 3.4], [x, y, z], { rough: 0.3 });
+            bit(g, '#EAF6FF', [2.2, 2, 2.2], [x + 1.6, y + 2, z + (i % 2 ? 2 : -2)], { rough: 0.3 });
+          });
+          return g;
+        }, c.rig.torso).g;
+        f.scale.set(0.75 + 0.3 * foam, 1, 0.75 + 0.3 * foam);
+        f.children.forEach((m, i) => { const r = (i % 2 ? 2.2 : 3.4) * foam * (1 + 0.1 * Math.sin(c.t * 5 + i)); m.scale.set(r, r * 0.9, r); });
+        if (Math.random() < c.dt * 5 * foam) this.s.world.puff(this.at(c, [c.P.shoulder[0] + rnd(-6, 8), c.P.shoulder[1] + rnd(-4, 12)], 6), V3(rnd(-10, 10), rnd(12, 26), rnd(0, 8)), 0.6, 1.6, 0.8, '#FFFFFF');
+      }
+      if (back > 0.2) {
+        const b = this.prop('brush', () => {
+          const g = new L3D.Node();
+          rod(g, '#D9A45A', [0, 3, 0], [0, -30, 0], 0.9);
+          bit(g, '#D9A45A', [1.6, 5, 2.6], [0, -31, 0]);
+          bit(g, '#FFFFFF', [2, 4.4, 2.2], [2, -31, 0], { rough: 1 });
+          return g;
+        }, c.rig.body).g;
+        const h = c.rig.arm.n.hand.position;
+        b.position.set(h.x - 1, h.y, h.z);
+        // From the hand over the shoulder down to the middle of his back.
+        b.rotation.set(0.32, 0, -0.42);
+      }
+      if (gt > 2.6 && gt < 11) {
+        for (let i = 0; i < 2; i += 1) {
+          const u = ((c.t * 0.45 + i * 0.5) % 1);
+          const n = this.prop(`note${i}`, () => { const b = textSprite(i ? '♫' : '♪', '#FFE08A'); b.scale.setScalar(12); return b; }).g;
+          n.position.copy(c.rig.head.localToWorld(V3(14 + u * 16, 4 + u * 24, 8)));
+          n.position.x += Math.sin(u * 9) * 4;
+        }
+      }
+    };
+  }
+
+  /** It rains fish. */
+  fish(c, gt) {
+    const H = c.P.head;
+    const S = c.P.shoulder;
+    const jug = hump(gt, 2.2, 2.6, 6.2, 6.6);
+    const hug = hump(gt, 6.3, 6.7, 8.2, 8.5);
+    const u = ((gt - 2.6) / 0.62);
+    const side = Math.floor(u) % 2 ? -1 : 1;
+    const f = u - Math.floor(u);
+    this.mix(c, jug, (C, Z) => {
+      const y = (sd) => S[1] + 8 - (side === sd ? 0 : 4) + (side === -sd && f > 0.75 ? 3 : 0);
+      armTo(C, true, [S[0] + 18, y(1)]);
+      armTo(C, false, [S[0] + 18, y(-1)]);
+      Z.handZ = 9;
+      Z.hand2Z = -9;
+      C.headTilt = 8;
+    });
+    this.mix(c, hug, (C, Z) => {
+      armTo(C, true, [S[0] + 14, S[1] + 8]);
+      armTo(C, false, [S[0] + 14, S[1] + 5]);
+      Z.handZ = 5;
+      Z.hand2Z = -4;
+      C.headTilt = -4;
+    });
+    const slap = hump(gt, 8.15, 8.25, 8.7, 9.2);
+    this.mix(c, slap, (C) => { bend(C, -9); C.headTilt = -20; });
+    const boot = 10;
+    c.P.headTilt = lerp(c.P.headTilt || 0, 16, Math.max(hump(gt, 1.95, 2.02, 2.1, 2.4), hump(gt, boot, boot + 0.08, boot + 0.3, boot + 1)));
+    c.soaked = 1;
+    c.dizzy = hump(gt, boot, boot + 0.15, 11.5, 12);
+    c.mouth = gt < 1.9 ? 'frown' : hug > 0.4 ? 'laugh' : gt < 9.2 ? 'open' : gt < boot ? 'frown' : 'open';
+    c.after = () => {
+      const w = (p, z = 0) => this.at(c, p, z);
+      const top = [H[0], H[1] - 11];
+      if (gt > 1.2 && gt < 9.7) {
+        const q = this.prop('rainfish', () => FIG.fish('#4FB0C8'));
+        q.g.scale.setScalar(1.45);
+        q.wag(c.t);
+        q.g.rotation.set(0, 0, 0);
+        let p;
+        if (gt < 2) { const k = (gt - 1.2) / 0.8; p = w([top[0], top[1] - 170 * (1 - k * k)]); q.g.rotation.z = -1.4; } else if (gt < 2.6) {
+          const k = (gt - 2) / 0.6;
+          p = w([lerp(top[0], S[0] + 18, k), lerp(top[1], S[1] + 2, k) - Math.sin(k * Math.PI) * 14], 9 * k);
+          q.g.rotation.z = -1.4 + k * 5;
+        } else if (gt < 6.5) {
+          p = w([S[0] + 18, S[1] + 2 - Math.sin(f * Math.PI) * 19], lerp(9, -9, f) * side);
+          q.g.rotation.set(0, f * 3 * side, Math.sin(c.t * 9) * 0.6);
+        } else if (gt < 8.25) {
+          p = w([S[0] + 17, S[1] + 3], 0);
+          q.g.rotation.set(0, Math.PI / 2 + Math.sin(c.t * 16) * 0.12, 0.2);
+        } else {
+          const k = (gt - 8.25) / 1.45;
+          p = w([S[0] + 17 + 95 * k, S[1] + 2 - 74 * k + 190 * k * k], 10 * k);
+          q.g.rotation.z = 0.9 - k * 2.6;
+        }
+        q.g.position.copy(p);
+      }
+      if (gt > 9.3 && gt < 11.4) {
+        const b = this.prop('rainboot', FIG.boot).g;
+        const k = (gt - 9.3) / 0.7;
+        const d = gt - boot;
+        b.position.copy(k < 1 ? w([top[0] - 3, top[1] - 180 * (1 - k * k)]) : w([top[0] - 3 - 44 * d, top[1] - 40 * d + 150 * d * d], 14 * d));
+        b.rotation.z = k < 1 ? 0.3 : 0.3 + d * 6;
+      }
+    };
+  }
+
+  /* ------------------------------ cold ------------------------------ */
+
+  /** A penguin joins the exercises to keep warm. */
+  copy(c, gt) {
+    const beat = (x, a, b, per) => (x > a && x < b ? 0.5 - 0.5 * Math.cos(((x - a) / per) * Math.PI * 2) : 0);
+    const J = (x) => beat(x, 2.6, 5.4, 0.7);
+    const Q = (x) => beat(x, 7.4, 10.1, 0.9);
+    const j = J(gt);
+    const q = Q(gt);
+    this.mix(c, hump(gt, 2.3, 2.6, 5.3, 5.7), (C, Z) => {
+      const D = standPose3();
+      const a = [D.shoulder[0] + 2, D.shoulder[1] + 24];
+      const b = [D.head[0] + 1, D.head[1] - 14];
+      const h = [lerp(a[0], b[0], j), lerp(a[1], b[1], j)];
+      armTo(D, true, h);
+      armTo(D, false, h);
+      const out = 11 + Math.sin(j * Math.PI) * 14;
+      Z.handZ = out;
+      Z.hand2Z = -out;
+      return D;
+    });
+    if (gt > 2.6 && gt < 5.4) c.y = Math.sin(((gt - 2.6) / 0.7) * Math.PI * 2 - 1.2) * 4 + 4;
+    this.mix(c, hump(gt, 7.1, 7.4, 10, 10.3), (C, Z) => {
+      const D = squat3(q, 26);
+      armTo(D, true, [D.shoulder[0] + 6 + 18 * q, D.shoulder[1] + 22 - 18 * q]);
+      armTo(D, false, [D.shoulder[0] + 6 + 18 * q, D.shoulder[1] + 22 - 18 * q]);
+      Z.handZ = 8;
+      Z.hand2Z = -8;
+      return D;
+    });
+    const look = hump(gt, 5.6, 6, 6.8, 7.2);
+    c.X.headYaw = -118 * look;
+    const turn = hump(gt, 10.3, 10.9, 12.2, 12.9);
+    c.yaw = -Math.PI * turn;
+    this.mix(c, turn, (C, Z) => { armTo(C, true, [C.shoulder[0] + 11, C.shoulder[1] - 15 + Math.sin(c.t * 11) * 3]); Z.handZ = 13; });
+    c.mouth = look > 0.3 ? 'open' : turn > 0.3 ? 'laugh' : 'frown';
+    c.lo = 46 * hump(gt, 0.6, 1.8, 11.8, 13);
+    c.after = () => {
+      if (gt > 13) return;
+      const p = this.prop('mate', () => { const n = new Penguin3D(); n.root.children[0].visible = false; return { g: n.root, n }; }).n;
+      const base = c.rig.root.position;
+      const x = gt < 2.2 ? lerp(-130, -48, gt / 2.2) : gt > 11.7 ? lerp(-48, -140, (gt - 11.7) / 1.3) : -48;
+      const walk = gt < 2.2 || gt > 11.7;
+      const d = gt - 0.28;
+      const pj = J(d);
+      const pq = Q(d);
+      p.root.position.set(base.x + x, this.s.world.heightAt(base.x + x, base.z) + (d > 2.6 && d < 5.4 ? Math.sin(((d - 2.6) / 0.7) * Math.PI * 2 - 1.2) * 4 + 4 : 0), base.z);
+      p.root.rotation.y = gt > 11.7 ? Math.PI : -0.5 - 1.6 * hump(gt, 5.7, 6, 6.9, 7.2);
+      p.body.scale.set(1 + 0.14 * pq, 1 - 0.34 * pq, 1 + 0.14 * pq);
+      p.body.rotation.x = walk ? Math.sin(c.t * 9) * 0.16 : 0;
+      const wave = hump(gt, 10.7, 11, 11.5, 11.8);
+      p.arms.forEach(({ a, sd }) => { a.rotation.x = -sd * (0.25 + 2.3 * pj + (sd > 0 ? wave * (2.1 + Math.sin(c.t * 10) * 0.35) : 0)); a.rotation.z = 1.2 * pq; });
+    };
+  }
+
+  /** So cold that his breath drops to the ground. */
+  breath(c, gt) {
+    const M = [c.P.head[0] + 14, c.P.head[1] + 3];
+    const S = c.P.shoulder;
+    const lap = c.sit ? [c.P.knee[0] - 6, c.P.knee[1] - 5] : [15, c.floor - 4];
+    const ouch = hump(gt, 2.85, 3.1, 4.5, 5);
+    if (c.sit || c.astride) {
+      this.mix(c, ouch, (C, Z) => { C.headTilt = 24; if (c.sit) { armTo(C, true, [lap[0] - 1, lap[1] - 3]); Z.handZ = 5; } });
+    } else {
+      this.mix(c, ouch, (C, Z) => {
+        const D = standPose3(8);
+        D.ankle = [13, -31];
+        D.knee = kneeOf(D.hip, D.ankle, true);
+        D.footAng = -10;
+        armTo(D, true, [12, -34]);
+        armTo(D, false, [13, -33]);
+        Z.handZ = 6;
+        Z.hand2Z = 2;
+        return D;
+      });
+      c.y = Math.abs(Math.sin(c.t * 8)) * 6 * ouch;
+    }
+    const hold = hump(gt, 4.9, 5.4, 8, 8.35);
+    const see = ramp(gt, 6.3, 6.9);
+    const back = ramp(gt, 7.7, 8.05);
+    const hp = lerpPt(lerpPt([M[0] + 1, M[1] + 7], [S[0] + 21, S[1] - 2], see), [S[0] + 2, S[1] - 21], back);
+    this.mix(c, hold, (C, Z) => { armTo(C, true, hp); Z.handZ = lerp(3, 13, back); C.headTilt = lerp(-3, 5, see); });
+    c.mouth = (gt > 1.5 && gt < 2.4) || (gt > 5.2 && gt < 6.2) || ouch > 0.3 ? 'open' : gt > 6.4 && gt < 9.5 ? 'laugh' : 'frown';
+    c.after = () => {
+      const cube = this.prop('cube', () => {
+        const g = new L3D.Node();
+        g.add(mesh(geo('icecube', () => L3D.box(8, 8, 8)), mat('#BFE6FF', { rough: 0.08, opacity: 0.8 })));
+        bit(g, '#FFFFFF', [1, 1, 1], [2, 2, 4], { shadow: false });
+        bit(g, '#FFFFFF', [0.7, 0.7, 0.7], [-1.6, -1, 4], { shadow: false });
+        return g;
+      }).g;
+      const put = (p, k, z = 0) => { cube.position.copy(this.at(c, p, z)); cube.scale.setScalar(Math.max(0.01, k)); };
+      if (gt > 1.5 && gt < 2.9) {
+        const g = ramp(gt, 1.5, 2.3);
+        const f = clamp((gt - 2.35) / 0.45, 0, 1);
+        put(lerpPt(M, lap, f * f), g, c.sit ? 5 : HIP_W);
+        cube.rotation.set(0.4, 0.5, f * 2);
+        if (gt < 2.3 && Math.random() < c.dt * 14) this.s.world.puff(this.at(c, [M[0] - 3, M[1]]), V3(14, 0, 0), 0.8, 0.7, 0.7);
+        return;
+      }
+      this.once('shard', gt >= 2.9 && gt < 5, () => { const p = this.at(c, lap, 5); for (let i = 0; i < 12; i += 1) this.s.drops.emit(p, V3(rnd(-60, 60), rnd(40, 110), rnd(-40, 60)), 0.8, 1.7, p.y - 3); });
+      if (gt > 5.1 && gt < 8.05) {
+        const h = c.rig.arm.n.hand.position;
+        const g = ramp(gt, 5.1, 6) * 1.35;
+        cube.position.copy(c.rig.body.localToWorld(gt < 6.2 ? V3(M[0] + 1, -M[1], h.z) : V3(h.x, h.y + 7, h.z)));
+        cube.scale.setScalar(Math.max(0.01, g));
+        cube.rotation.set(0.3, 0.5, 0.2);
+        if (gt < 6 && Math.random() < c.dt * 14) this.s.world.puff(this.at(c, [M[0] - 3, M[1]]), V3(14, 0, 0), 0.8, 0.7, 0.7);
+        this.cubeAt = cube.position.clone();
+        return;
+      }
+      if (gt >= 8.05 && gt < 9.4 && this.cubeAt) {
+        const d = gt - 8.05;
+        cube.position.copy(this.cubeAt).add(V3(-90 * d, 70 * d - 170 * d * d, 0));
+        cube.scale.setScalar(1.35);
+        cube.rotation.z = d * 9;
+        return;
+      }
+      cube.visible = false;
+    };
+  }
+
+  /** Snowed in until only the eyes look out. */
+  snowpile(c, gt) {
+    const g = ramp(gt, 1, 6.2) * (gt < 7.75 ? 1 : 0);
+    const sneeze = 7.7;
+    const inh = hump(gt, 6.9, 7.5, 7.6, 7.72);
+    const out = hump(gt, 7.7, 7.8, 8.1, 8.8);
+    this.mix(c, ramp(gt, 0.8, 1.6) * (1 - ramp(gt, 7.7, 8.4)), (C, Z) => {
+      const sh = tremor(c.t) * 0.5;
+      C.shoulder = [C.shoulder[0] + sh, C.shoulder[1] - 0.6];
+      armTo(C, true, [C.shoulder[0] + 7, C.shoulder[1] + 12]);
+      armTo(C, false, [C.shoulder[0] + 8, C.shoulder[1] + 10]);
+      Z.handZ = -3;
+      Z.hand2Z = 3;
+    });
+    this.mix(c, inh, (C) => { bend(C, -8); C.headTilt = -16; });
+    this.mix(c, out, (C, Z) => { bend(C, 18); C.headTilt = 22; armTo(C, true, [C.shoulder[0] + 6, C.shoulder[1] + 20]); armTo(C, false, [C.shoulder[0] + 4, C.shoulder[1] + 21]); Z.handZ = 14; Z.hand2Z = -14; });
+    const shake = hump(gt, 8.8, 9.1, 10, 10.4);
+    c.X.headYaw = Math.sin(c.t * 26) * 26 * shake;
+    c.mouth = inh > 0.2 || (gt > 7.7 && gt < 8.6) ? 'open' : gt < 8.6 ? 'frown' : 'smile';
+    c.eyes = gt > 7.7 && gt < 8.1 ? 0.1 : undefined;
+    c.bare = false;
+    this.once('burst', gt > sneeze + 0.06, () => {
+      const p = c.rig.torso.getWorldPosition(V3());
+      for (let i = 0; i < 16; i += 1) this.s.world.puff(p.clone().add(V3(rnd(-8, 8), rnd(-14, 36), rnd(-8, 8))), V3(rnd(-60, 90), rnd(-6, 50), rnd(-30, 40)), rnd(1.6, 3), 1.2, 0.95, '#FFFFFF');
+    });
+    c.after = () => {
+      if (gt > 7.72 && gt < 9) this.say('Hatschi!', 'Achoo!', this.s.lang, c.rig.head.localToWorld(V3(32, 14, 4)), 40);
+      if (g < 0.02) return;
+      const top = this.prop('snowTop', () => {
+        const n = new L3D.Node();
+        bit(n, '#FBFDFF', [9.4, 7, 9.2], [-1, 5, 0], { rough: 0.9 });
+        bit(n, '#FBFDFF', [7, 7, 7], [-1, 11, 0], { rough: 0.9 });
+        bit(n, '#FBFDFF', [4.4, 6, 4.4], [-1, 18, 0], { rough: 0.9 });
+        return n;
+      }, c.rig.head).g;
+      top.position.y = 3 * g;
+      top.scale.set(0.5 + 0.55 * g, Math.max(0.05, g), 0.5 + 0.55 * g);
+      const coat = this.prop('snowCoat', () => {
+        const n = new L3D.Node();
+        bit(n, '#FBFDFF', [13.4, 13, 15.5], [2, 12, 0], { rough: 0.9 });
+        [6, 12, 18].forEach((y) => bit(n, '#20242B', [1.6, 1.5, 1.5], [15.4 - Math.abs(y - 12) * 0.2, y, 0]));
+        return n;
+      }, c.rig.torso).g;
+      coat.visible = g > 0.25;
+      coat.scale.setScalar(0.62 + 0.42 * g);
+      if (!c.sit) {
+        const low = this.prop('snowLow', () => { const n = new L3D.Node(); bit(n, '#FBFDFF', [19, 19, 19], [0, 0, 0], { rough: 0.9 }); return n; }, c.rig.body).g;
+        low.visible = g > 0.4;
+        low.position.set(c.P.hip[0] + 1, 15, 0);
+        low.scale.setScalar(ramp(g, 0.4, 1));
+      }
+      if (g > 0.86) {
+        const n = this.prop('snowNose', () => { const q = new L3D.Node(); const k = mesh(geo('carrot', () => { const v = L3D.cone(2.2, 15, 9); v.rotateZ(-Math.PI / 2); return v; }), mat('#FF7A1A', { rough: 0.7 })); q.add(k); return q; }, c.rig.head).g;
+        n.position.set(14, -0.8, 0);
+        n.scale.setScalar(0.85 * ramp(g, 0.86, 0.95));
+      }
+      if (gt < 6 && Math.random() < c.dt * 16) this.s.world.puff(c.rig.head.localToWorld(V3(rnd(-12, 12), rnd(30, 44), rnd(-10, 10))), V3(0, -42, 0), 0.5, 0.8, 0.95, '#FFFFFF');
+    };
+  }
+
+  /* ------------------------------ heat ------------------------------ */
+
+  /** Melts away. An ice cube brings him back. */
+  melt(c, gt) {
+    const back = gt - 8.6;
+    const k = back < 0 ? ramp(gt, 1.4, 5.6) : 0;
+    const spring = back > 0 ? Math.exp(-back * 3.2) * Math.cos(back * 13) : 0;
+    c.sy = back < 0 ? 1 - 0.87 * k : 1 - 0.5 * spring;
+    c.sx = back < 0 ? 1 + 0.75 * k : 1 + 0.25 * spring;
+    this.mix(c, back < 0 ? ramp(gt, 0.8, 2) : 1 - ramp(gt, 9, 9.8), (C, Z) => {
+      const D = standPose3(6);
+      const w = Math.sin(c.t * 2) * 2;
+      armTo(D, true, [D.shoulder[0] + 4 + w, D.shoulder[1] + 25]);
+      armTo(D, false, [D.shoulder[0] + 2 - w, D.shoulder[1] + 25]);
+      D.headTilt = 14;
+      Z.handZ = 13;
+      Z.hand2Z = -13;
+      return D;
+    });
+    c.mouth = back > 0 ? (back < 1 ? 'open' : 'laugh') : k > 0.5 ? 'calm' : 'frown';
+    c.eyes = back < 0 && k > 0.9 ? 0.5 : undefined;
+    c.after = () => {
+      const b = c.rig.root.position;
+      const w = Math.max(k, back > 0 ? 1 - ramp(back, 0, 1.6) : 0);
+      if (w > 0.02) {
+        const p = this.prop('meltPool', () => PROPS.puddle()).g;
+        p.position.set(b.x + 4, b.y + 0.8, b.z);
+        p.scale.set(34 * w, 1, 19 * w);
+      }
+      if (gt > 7.9 && gt < 8.6) {
+        const f = (gt - 7.9) / 0.7;
+        const q = this.prop('meltCube', () => mesh(geo('icecube', () => L3D.box(8, 8, 8)), mat('#BFE6FF', { rough: 0.08, opacity: 0.8 }))).g;
+        q.position.set(b.x + 2, b.y + 8 + 130 * (1 - f * f), b.z);
+        q.scale.setScalar(1.7);
+        q.rotation.set(f * 2, f * 3, 0.4);
+      }
+      this.once('plop', gt > 8.6, () => { for (let i = 0; i < 26; i += 1) this.s.drops.emit(V3(b.x + rnd(-12, 12), b.y + 4, b.z), V3(rnd(-90, 90), rnd(60, 170), rnd(-60, 70)), 0.9, 1.6, b.y); });
+    };
+  }
+
+  /** One man, one mosquito. */
+  mosquito(c, gt) {
+    const slap = (a) => hump(gt, a - 0.5, a, a + 0.22, a + 0.7);
+    const s1 = slap(5.5);
+    const s2 = slap(8.9);
+    const aim1 = hump(gt, 4.2, 4.9, 5.3, 5.5);
+    this.mix(c, aim1, (C, Z) => { armTo(C, true, [C.head[0] + 19, C.head[1] + 2]); Z.handZ = 10; });
+    this.mix(c, s1, (C, Z) => { armTo(C, true, [C.head[0] + 11, C.head[1] + 1]); Z.handZ = 2; C.headTilt = -14; });
+    this.mix(c, s2, (C, Z) => { armTo(C, true, [C.head[0] + 1, C.head[1] - 10]); Z.handZ = 2; C.headTilt = 14; });
+    const fist = hump(gt, 9.9, 10.2, 11, 11.5);
+    this.mix(c, fist, (C, Z) => { armTo(C, true, [C.shoulder[0] + 14, C.shoulder[1] - 14 + Math.sin(c.t * 16) * 3]); Z.handZ = 11; });
+    c.nose = ramp(gt, 5.6, 6.4) * (1 - ramp(gt, 11, 11.8));
+    c.dizzy = hump(gt, 9, 9.1, 9.9, 10.3);
+    c.mouth = (gt > 5.4 && gt < 6.4) || (gt > 8.8 && gt < 9.6) ? 'open' : 'frown';
+    c.after = () => {
+      if (gt < 0.6 || gt > 11.4) return;
+      const m = this.prop('midge', FIG.midge, c.rig.body);
+      m.g.scale.setScalar(1.25);
+      m.buzz(c.t);
+      const h = c.rig.head.position;
+      const a = c.t * 4.2;
+      const free = [h.x + 6 + Math.cos(a) * 17, h.y + 5 + Math.sin(c.t * 6.3) * 7, Math.sin(a) * 13 + 3];
+      const on1 = [h.x + 11, h.y + 2.6, 0];
+      const on2 = [h.x + 1, h.y + 11.4, 1];
+      const w1 = hump(gt, 3.2, 3.8, 5.4, 5.55);
+      const w2 = hump(gt, 7.2, 7.8, 8.8, 8.95);
+      const p = free.map((v, i) => lerp(lerp(v, on1[i], w1), on2[i], w2));
+      if (gt > 10.4) { p[0] += (gt - 10.4) * 90; p[1] += (gt - 10.4) * 50; }
+      m.g.position.set(...p);
+      m.g.rotation.y = w1 > 0.5 ? Math.PI : -a + Math.PI / 2;
+      // His eyes follow it.
+      if (gt < 11) c.rig.eyes.forEach((e) => { e.scale.y = 1.15; });
+    };
+    if (gt > 0.8 && gt < 3 && c.X) c.X.headYaw = Math.sin(c.t * 4.2) * -38;
+    if (gt > 5.9 && gt < 7.4) c.X.headYaw = Math.sin(c.t * 4.2) * -38 * hump(gt, 5.9, 6.2, 7, 7.4);
+  }
+
+  /** Fans himself so hard that he takes off. */
+  fan(c, gt) {
+    const speed = lerp(5, 30, ramp(gt, 1.5, 6));
+    this.fanPh = (this.fanPh || 0) + c.dt * speed;
+    const w = Math.sin(this.fanPh);
+    const drop = clamp((gt - 9.5) / 0.36, 0, 1) ** 2;
+    const lift = ramp(gt, 5.4, 7.4) * (1 - drop);
+    if (!c.sit) { c.lo = 34 * ramp(gt, 5, 7) * (1 - ramp(gt, 10, 11.5)); c.hi = c.lo; c.up = c.lo * 0.45; }
+    const high = c.sit ? 33 : 24;
+    c.y = lift * (high + Math.sin(c.t * 3) * 3 * (gt < 9 ? 1 : 0));
+    const plop = gt > 9.86 ? Math.exp(-(gt - 9.86) * 6) * Math.cos((gt - 9.86) * 18) : 0;
+    c.sy = 1 - 0.28 * plop;
+    c.sx = 1 + 0.16 * plop;
+    this.mix(c, hump(gt, 0.8, 1.4, 9.1, 9.4), (C, Z) => {
+      armTo(C, true, [C.shoulder[0] + 16 + w * 1.5, C.shoulder[1] - 5 + w * 5.5]);
+      Z.handZ = 6;
+      C.headTilt = -6;
+    });
+    this.mix(c, lift, (C, Z) => {
+      const kick = Math.sin(c.t * 9);
+      C.ankle = [C.hip[0] + 5 + kick * 7, C.hip[1] + 41];
+      C.ankle2 = [C.hip[0] - 1 - kick * 7, C.hip[1] + 41];
+      C.footAng = 24;
+      C.footAng2 = 24;
+      C.knee = kneeOf(C.hip, C.ankle);
+      C.knee2 = kneeOf(C.hip, C.ankle2);
+      armTo(C, false, [C.shoulder[0] + 3, C.shoulder[1] + 6 + Math.sin(c.t * 9) * 5]);
+      Z.hand2Z = -30;
+      C.headTilt = 12;
+    });
+    const oh = hump(gt, 8.9, 9.1, 9.7, 9.9);
+    this.mix(c, oh, (C, Z) => { armTo(C, true, [C.shoulder[0] + 12, C.shoulder[1] - 12]); armTo(C, false, [C.shoulder[0] + 10, C.shoulder[1] - 12]); Z.handZ = 17; Z.hand2Z = -17; });
+    if (oh > 0) c.X.headYaw = -70 * oh;
+    c.mouth = gt < 5.2 ? 'smile' : gt < 8.8 ? 'laugh' : gt < 11 ? 'open' : 'frown';
+    c.dizzy = hump(gt, 9.9, 10, 11.6, 12.1);
+    c.after = () => {
+      if (gt < 1 || gt > 11.4) return;
+      const f = this.prop('fan', () => {
+        const g = new L3D.Node();
+        const o = new L3D.Outline(10);
+        o.moveTo(0, 0);
+        o.lineTo(-10, 13);
+        o.quadraticCurveTo(0, 21, 10, 13);
+        o.lineTo(0, 0);
+        const m = mesh(L3D.extrude(o, 0.5, 0.2, 1), mat('#E0453A', { rough: 0.7 }));
+        m.rotation.y = Math.PI / 2;
+        g.add(m);
+        [-0.5, -0.17, 0.17, 0.5].forEach((a) => rod(g, '#FFE9A8', [0, 0, 0], [0.5, Math.cos(a) * 16, Math.sin(a) * 16], 0.35));
+        return g;
+      }, c.rig.body).g;
+      const h = c.rig.arm.n.hand.position;
+      if (gt < 8.9) { f.position.copy(h); f.rotation.set(0, 0, 0.35 + w * 0.5); this.fanAt = h.clone(); } else {
+        // It breaks, and for a moment he stays in the air.
+        const d = gt - 8.9;
+        f.position.set(this.fanAt.x + 14 * d, this.fanAt.y + 24 * d - 120 * d * d - (c.y - 24), this.fanAt.z + 12 * d);
+        f.rotation.set(d * 5, 0, d * 6);
+        f.visible = d < 0.9;
+      }
+      if (gt > 3 && gt < 8.9 && Math.random() < c.dt * speed * 0.35) this.s.world.puff(this.at(c, [c.P.head[0] + 8, c.P.head[1]], 0), V3(-60, rnd(-6, 6), 0), 0.8, 0.5, 0.5, '#FFFFFF');
+    };
+  }
+
+  /** Fries an egg on the hot ground. */
+  egg(c, gt) {
+    const down = Math.max(hump(gt, 1.2, 2, 3, 3.7), hump(gt, 6.9, 7.4, 7.6, 8));
+    const spot = [31, 0];
+    this.mix(c, down, (C, Z) => { const D = squat3(1, 44); armTo(D, true, [24, -13]); Z.handZ = 5; D.headTilt = 20; armTo(D, false, [D.knee2[0] + 1, D.knee2[1] - 3]); Z.hand2Z = -6; return D; });
+    this.mix(c, hump(gt, 3.9, 4.4, 6.2, 6.7), (C, Z) => {
+      C.headTilt = 24;
+      armTo(C, true, [C.shoulder[0] + 20, C.shoulder[1] + 9 + Math.sin(c.t * 18) * 2]);
+      Z.handZ = 3;
+    });
+    const toss = clamp((gt - 7.7) / 1.5, 0, 1);
+    this.mix(c, hump(gt, 7.9, 8.2, 9.1, 9.4), (C, Z) => { C.headTilt = -26; armTo(C, true, [C.shoulder[0] + 18, C.shoulder[1] + 5]); armTo(C, false, [C.shoulder[0] + 18, C.shoulder[1] + 5]); Z.handZ = 6; Z.hand2Z = -6; });
+    const face = gt > 9.2 && gt < 12.2;
+    this.mix(c, hump(gt, 11.2, 11.7, 12.1, 12.6), (C, Z) => { armTo(C, true, [C.head[0] + 10, C.head[1]]); Z.handZ = 3; });
+    c.mouth = gt < 3.6 ? 'smile' : gt < 7 ? 'laugh' : gt < 9.2 ? 'open' : gt < 10.6 ? 'open' : 'smile';
+    c.after = () => {
+      const base = this.at(c, spot);
+      if (gt > 1.3 && gt < 2.7) {
+        const e = this.prop('eggRaw', () => { const g = new L3D.Node(); bit(g, '#F2DCC2', [2.6, 3.4, 2.6], [0, 0, 0], { rough: 0.5 }); return g; }, c.rig.body).g;
+        const h = c.rig.arm.n.hand.position;
+        e.position.set(h.x + 2, h.y - 3, h.z);
+      }
+      if (gt > 6 || gt < 4) { /* salt only while he cooks */ } else if (Math.random() < c.dt * 14) this.s.world.puff(this.at(c, [c.P.hand[0] + 1, c.P.hand[1] + 3], 3), V3(rnd(-3, 3), -40, 0), 0.22, 0.7, 1, '#FFFFFF');
+      if (gt > 2.7 && !face && gt < 9.21) {
+        const e = this.prop('eggFry', FIG.egg).g;
+        const k = ramp(gt, 2.7, 3.6);
+        e.scale.set(k, 1, k);
+        if (toss <= 0) { e.position.copy(base); e.position.y += 0.4; e.rotation.set(0, 0, 0); } else {
+          const h = c.rig.head.localToWorld(V3(10, 0, 0));
+          e.position.lerpVectors(base, h, toss);
+          e.position.y += Math.sin(toss * Math.PI) * 62;
+          e.rotation.set(0, 0, toss * 11);
+        }
+        if (toss <= 0 && Math.random() < c.dt * 6) this.s.world.puff(base.clone().add(V3(rnd(-6, 6), 3, 0)), V3(0, 26, 0), 0.9, 1.2, 0.5, '#FFFFFF');
+      }
+      if (face) {
+        const e = this.prop('eggFace', FIG.egg, c.rig.head).g;
+        const sl = ramp(gt, 10.4, 12);
+        e.position.set(9.4 - sl * 0.6, 1.4 - sl * 6, 0);
+        e.rotation.set(0, 0, -Math.PI / 2);
+        e.scale.setScalar(0.92);
+      }
+    };
+  }
+
+  /* --------------------------- good weather --------------------------- */
+
+  /** Chewing gum: a bubble grows, and grows, and pops. */
+  gum(c, u) {
+    const r = u < 2.7 ? 9.5 * ramp(u, 0, 2.7) : 0;
+    const stuck = u >= 2.7 && u < 5;
+    c.mouth = u < 2.7 ? 'calm' : u < 4.4 ? 'open' : 'smile';
+    c.eyes = u < 2.7 ? 1.15 : u < 3 ? 0.1 : undefined;
+    this.once('pop', u >= 2.7, () => { const p = c.rig.head.localToWorld(V3(16, -2, 0)); for (let i = 0; i < 6; i += 1) this.s.world.puff(p, V3(rnd(-30, 50), rnd(-30, 40), rnd(-30, 30)), 0.7, 0.5, 0.9, '#FF7FB0'); });
+    c.after = () => {
+      if (r > 0.3) {
+        const b = this.prop('gum', () => { const g = new L3D.Node(); bit(g, '#FF7FB0', [1, 1, 1], [0, 0, 0], { rough: 0.15 }); bit(g, '#FFD3E4', [0.16, 0.22, 0.16], [0.3, 0.72, 0.62], { shadow: false }); return g; }, c.rig.head).g;
+        b.scale.setScalar(r * (1 + 0.03 * Math.sin(c.t * 14)));
+        b.position.set(8.4 + r * 0.92, -3, 0);
+      } else if (stuck) {
+        const g = this.prop('gumFace', () => { const n = new L3D.Node(); [[8, 0, 0, 1.6, 4, 5.4], [8.4, -3.6, 1, 1.5, 2.8, 3.6], [7.6, 2.4, -3, 1.6, 2.6, 2.8]].forEach(([x, y, z, a, b, d]) => bit(n, '#FF7FB0', [a, b, d], [x, y, z], { rough: 0.25 })); return n; }, c.rig.head).g;
+        g.scale.setScalar(1 - 0.5 * ramp(u, 4.2, 5));
+      }
+    };
+  }
+
+  /** Bees after him: that is why he sprints. */
+  bees(c, k) {
+    this.mix(c, k, (C, Z) => {
+      const a = Math.sin(c.t * 13);
+      armTo(C, true, [C.head[0] + 3 + a * 6, C.head[1] - 11 + Math.cos(c.t * 11) * 4]);
+      armTo(C, false, [C.head[0] + 1 - a * 6, C.head[1] - 11 - Math.cos(c.t * 11) * 4]);
+      Z.handZ = 13;
+      Z.hand2Z = -13;
+    });
+    if (k > 0.3) { c.mouth = 'open'; c.X.headYaw = -45 * Math.max(0, Math.sin(c.t * 2.4)) * k; }
+    c.after = () => {
+      const h = c.rig.head.getWorldPosition(V3());
+      for (let i = 0; i < 7; i += 1) {
+        const b = this.prop(`bee${i}`, FIG.bee);
+        const a = c.t * (3 + i * 0.4) + i * 2.1;
+        const far = 150 * (1 - k);
+        b.g.position.set(h.x - 27 - (i % 3) * 11 - far + Math.sin(a * 1.3) * 9, h.y - 4 + Math.sin(a) * 13 + far * 0.3, h.z + Math.cos(a * 1.1) * 15);
+        b.g.rotation.z = Math.sin(a) * 0.4;
+        b.buzz(c.t + i);
+      }
+    };
+  }
+
+  /** Lunch at sea; the gull has been waiting for it. */
+  sandwich(c, gt) {
+    const bite = Math.max(hump(gt, 0.9, 1.3, 1.6, 1.9), hump(gt, 2.1, 2.4, 2.7, 3));
+    const S = c.P.shoulder;
+    const H = c.P.head;
+    this.mix(c, hump(gt, 0, 0.7, 4.4, 5), (C, Z) => { armTo(C, true, lerpPt([S[0] + 19, S[1] - 1], [H[0] + 12, H[1] + 5], bite)); Z.handZ = lerp(9, 3, bite); });
+    this.mix(c, hump(gt, 5.2, 5.6, 7.2, 7.8), (C, Z) => { armTo(C, true, [S[0] + 11, S[1] - 17 + Math.sin(c.t * 15) * 3]); Z.handZ = 14; });
+    c.mouth = bite > 0.5 ? 'open' : gt < 3.9 ? 'smile' : gt < 5.4 ? 'open' : 'frown';
+    c.after = () => {
+      const hand = c.rig.arm.n.hand.getWorldPosition(V3());
+      const make = () => { const g = new L3D.Node(); bit(g, '#D9A45A', [6.6, 1.5, 4], [0, 1.8, 0]); bit(g, '#7FC24F', [6.9, 0.7, 4.4], [0, 0.6, 0]); bit(g, '#E0453A', [5.8, 0.7, 3.8], [0, -0.3, 0]); bit(g, '#D9A45A', [6.6, 1.4, 4], [0, -1.6, 0]); return g; };
+      if (gt < 7.6) {
+        const s = this.prop('sandwich', make).g;
+        const g = gt > 2.6 ? this.prop('thief', () => { const q = new Gull3D(); return { g: q.root, q }; }) : null;
+        if (gt < 3.9) { s.position.copy(hand).add(V3(2, 4, 0)); this.took = s.position.clone(); }
+        if (g) {
+          g.q.pose(c.t * 1.4, true);
+          const from = V3(130, 90, -30);
+          const d = gt - 3.9;
+          if (d < 0) { const f = 1 - ease(1 + d / 1.3); g.g.position.copy(hand).add(V3(from.x * f, 9 + from.y * f, from.z * f)); g.g.rotation.set(0, Math.PI, 0.3 * f); } else {
+            g.g.position.copy(this.took).add(V3(-70 * d, 5 + 34 * d, -8 * d));
+            g.g.rotation.set(0, Math.PI, -0.2);
+            s.position.copy(g.g.position).add(V3(-11, -2, 0));
+          }
+        }
+      }
+    };
+    if (gt > 3.9) c.X.headYaw = -125 * hump(gt, 4.1, 4.6, 7.2, 7.8);
+  }
+
+  /** Angling from the boat. What a catch. */
+  fishing(c, gt) {
+    const S = c.P.shoulder;
+    const pull = hump(gt, 3.3, 3.9, 5.6, 6.2);
+    const jerk = Math.sin(c.t * 15) * 1.6 * hump(gt, 3.3, 3.6, 4.8, 5.2);
+    this.mix(c, hump(gt, 0, 0.7, 7.6, 8.3), (C, Z) => {
+      bend(C, -9 * pull);
+      armTo(C, true, [S[0] + 17 - 7 * pull, S[1] + 9 - 5 * pull + jerk]);
+      armTo(C, false, [S[0] + 11 - 7 * pull, S[1] + 14 - 4 * pull + jerk]);
+      Z.handZ = 9;
+      Z.hand2Z = 1;
+    });
+    c.X.headYaw = -48 * hump(gt, 0.4, 1, 7.4, 8);
+    c.mouth = gt < 3.3 ? 'smile' : gt < 5 ? 'laugh' : gt < 8 ? 'open' : 'smile';
+    c.after = () => {
+      if (gt < 0.3 || gt > 8.1) return;
+      const h = c.rig.arm.n.hand.getWorldPosition(V3());
+      const f = c.rig.arm.f.hand.getWorldPosition(V3());
+      const tip = h.clone().add(V3(lerp(30, 12, pull), lerp(34, 46, pull) + jerk * 2, lerp(36, 30, pull)));
+      boneTo(this.prop('rod', () => cordMesh('#8A5A34', 0.7)).g, f, tip, 10);
+      const rise = ramp(gt, 4.6, 5.8) * (1 - ramp(gt, 7.3, 7.9));
+      const end = V3(tip.x + 3, lerp(SEA_Y - 8, tip.y - 26, rise), tip.z + 6 * (1 - rise));
+      boneTo(this.prop('line', () => cordMesh('#F4F6F8', 0.22)).g, tip, end, 10);
+      if (rise > 0) {
+        const b = this.prop('catch', FIG.boot).g;
+        b.position.set(end.x, end.y - 12, end.z);
+        b.rotation.set(0, 0.4, Math.sin(c.t * 4) * 0.25);
+        if (Math.random() < c.dt * 16) this.s.drops.emit(b.position.clone(), V3(0, 0, 0), 0.8, 1.2, SEA_Y);
+      } else if (gt > 3.2 && Math.random() < c.dt * 9) this.s.foam.emit(end.x, end.z, rnd(-8, 8), rnd(-8, 8), rnd(3, 6), 0.9);
+    };
+  }
+
+  /** The flame shoots up. Then there is a face in the soot. */
+  soot(c, gt) {
+    const wow = hump(gt, 0.5, 0.7, 2.6, 3.3);
+    this.mix(c, wow, (C, Z) => {
+      bend(C, -12);
+      armTo(C, false, [C.shoulder[0] + 13, C.shoulder[1] - 6]);
+      Z.hand2Z = -17;
+      C.headTilt = -6;
+    });
+    c.mouth = gt > 0.5 && gt < 4 ? 'open' : null;
+    c.eyes = gt > 0.5 && gt < 1.1 ? 0.1 : gt > 1.1 && gt < 4 ? (Math.sin(c.t * 9) > 0.7 ? 0.1 : 1.2) : undefined;
+    const k = ramp(gt, 0.6, 0.8) * (1 - ramp(gt, 8.4, 9.4));
+    c.after = () => {
+      if (k < 0.02) return;
+      const m = this.prop('sootFace', () => {
+        const g = new L3D.Node();
+        const S = mat('#191513', { rough: 0.95 });
+        bit(g, '#191513', [8.6, 9, 8.7], [0.9, 0.2, 0], { material: S });
+        bit(g, '#191513', [1.9, 2, 1.8], [8.7, -0.6, 0], { material: S });
+        [1, -1].forEach((sd) => { bit(g, '#FFFFFF', [1.4, 2.2, 1.9], [8, 1.8, sd * 3.1], { shadow: false }); bit(g, '#11161D', [0.8, 1.1, 0.9], [9.2, 1.8, sd * 3.1], { shadow: false }); });
+        bit(g, '#C9564A', [0.9, 0.9, 1.7], [8.9, -4, 0], { shadow: false });
+        return g;
+      }, c.rig.head).g;
+      m.scale.setScalar(0.8 + 0.24 * k);
+      if (gt < 6 && Math.random() < c.dt * 9) this.s.world.puff(c.rig.head.localToWorld(V3(0, 14, 0)), V3(rnd(-4, 4), 22, 0), 1.2, 1.3, 0.6, '#6A6A6E');
+    };
+  }
+
+  /** The bottle is empty. No, it is not. */
+  ketchup(c, gt) {
+    const S = c.P.shoulder;
+    const look = ramp(gt, 1.7, 2.1);
+    const sq = Math.sin(c.t * 24) * 1.5 * hump(gt, 0.7, 0.9, 1.5, 1.7);
+    this.mix(c, hump(gt, 0.1, 0.5, 3, 3.6), (C, Z) => {
+      const h = lerpPt([S[0] + 17, S[1] + 6 + sq], [C.head[0] + 17, C.head[1] + 7], look);
+      armTo(C, true, h);
+      armTo(C, false, [h[0] - 1, h[1] + 3]);
+      Z.handZ = 2.5;
+      Z.hand2Z = -2.5;
+      C.headTilt = lerp(16, 6, look) - 18 * hump(gt, 2.5, 2.6, 2.9, 3.2);
+    });
+    c.mouth = gt < 1.6 ? 'frown' : gt < 2.5 ? 'calm' : gt < 4.4 ? 'open' : null;
+    c.eyes = gt > 2.5 && gt < 3 ? 0.1 : undefined;
+    c.after = () => {
+      if (gt < 3.5) {
+        const b = this.prop('ketchup', () => { const g = new L3D.Node(); rod(g, '#D9281E', [0, -6, 0], [0, 5, 0], 3.1); rod(g, '#F4F6F8', [0, 5, 0], [0, 7, 0], 2); rod(g, '#F4F6F8', [0, 7, 0], [0, 11, 0], 1.3, 0.5); bit(g, '#FFE9A8', [1.4, 2.6, 2.2], [2.2, -0.6, 0], { shadow: false }); return g; }, c.rig.body).g;
+        b.position.copy(c.rig.arm.n.hand.position).add(V3(1, 1, -2));
+        b.rotation.set(0, 0, lerp(-2.4, 1.35, look));
+      }
+      this.once('squirt', gt > 2.5, () => { this.splat = true; });
+      if (gt > 2.5 && gt < 9) {
+        const m = this.prop('ketchupFace', () => { const g = new L3D.Node(); [[8.2, 0.4, 0, 1.6, 4.4, 3.6], [7.8, 3.6, 2.4, 1.4, 2.4, 2.6], [8, -3, -2, 1.5, 3, 2.8], [6.6, -6, 1, 2, 2.4, 2.2]].forEach(([x, y, z, a, b, d]) => bit(g, '#D9281E', [a, b, d], [x, y, z], { rough: 0.2 })); return g; }, c.rig.head).g;
+        m.scale.setScalar(ramp(gt, 2.5, 2.62) * (1 - ramp(gt, 7.8, 8.8)) || 0.001);
+      }
+    };
+  }
+
+  /* ------------------------------ the couple ------------------------------ */
+
+  /** One of the two flies off, the other one holds on to a foot. */
+  flight(up, U, XU, low, Lp, XL, lift, grab, t, dir) {
+    const kick = Math.sin(t * 8);
+    const C = clonePose(U);
+    armTo(C, true, [C.head[0] + 4, C.head[1] - 15]);
+    C.headTilt = 6;
+    armTo(C, false, [C.shoulder[0] + 3, C.shoulder[1] + 10 + Math.sin(t * 6) * 4]);
+    C.ankle = [C.hip[0] - 4 + kick * 2 * (1 - grab), C.hip[1] + 42];
+    C.ankle2 = [C.hip[0] - 9 - kick * 8, C.hip[1] + 38];
+    C.knee = kneeOf(C.hip, C.ankle);
+    C.knee2 = kneeOf(C.hip, C.ankle2);
+    C.footAng = 30;
+    C.footAng2 = 40;
+    Object.assign(U, blendTo(U, C, ramp(lift, 0, 0.35)));
+    XU.handZ = lerp(XU.handZ ?? SHO_W, 6, ramp(lift, 0, 0.2));
+    XU.hand2Z = lerp(XU.hand2Z ?? -SHO_W, -20, lift);
+    if (grab > 0) {
+      const q = low.body.worldToLocal(up.leg[dir].shoe.getWorldPosition(V3()));
+      const D = clonePose(Lp);
+      const p = [clamp(q.x, 4, 24), -q.y - 1];
+      armTo(D, true, p);
+      armTo(D, false, [p[0] - 1, p[1] + 2]);
+      D.headTilt = -20;
+      Object.assign(Lp, blendTo(Lp, D, grab));
+      XL.handZ = lerp(XL.handZ ?? SHO_W, clamp(q.z + 2, -14, 14), grab);
+      XL.hand2Z = lerp(XL.hand2Z ?? -SHO_W, clamp(q.z - 2, -14, 14), grab);
+    }
+  }
+
+  /** Acts for two in the walking scene. Changes both poses. */
+  duo(w, gag, gt, ev, et, dt, M, F, XM, XF) {
+    Object.values(this.p).forEach((q) => { q.g.visible = false; });
+    this.c = null;
+    const { t } = w;
+    const o = { m: null, f: null, man: [0, 0, 0], wom: [0, 0, 0], tilt: 0, view: 0, toupee: true, after: [] };
+    const act = gag && gag.endsWith('2') ? w.ACT[gagKind(gag)] : ev === 'balloon' ? 'balloon' : null;
+    if (!act) {
+      if (!ev && !gag) {
+        this.run(w.man, M, XM, dt, { more: true });
+        this.run(w.woman, F, XF, dt, { more: true });
+        // Chewing gum on the last stretch.
+        w.gumT = w.gumOn && w.pace > 0.5 ? (w.gumT || 0) + dt : 0;
+        if (w.gumT > 1 && w.gumT < 6) {
+          Object.assign(F, this.run(w.woman, F, XF, dt, { more: true, act: 'gum', at: w.gumT - 1 }));
+          if (w.gumT > 3.7 && w.gumT < 4.8) o.m = 'open';
+          if (w.gumT > 2) XM.headYaw = 70 * hump(w.gumT, 2, 2.6, 5, 5.6);
+          return o;
+        }
+      }
+      return null;
+    }
+    if (act === 'shower') {
+      const P = this.run(w.man, M, XM, dt, { more: true });
+      Object.assign(M, P);
+      const open = hump(gt, 0.4, 1, 12.6, 13.2);
+      const h = [F.shoulder[0] + 8, F.shoulder[1] + 3];
+      armTo(F, true, lerpPt(F.hand, h, open));
+      XF.handZ = 6;
+      XF.headYaw = -50 * hump(gt, 2.4, 3, 11, 12);
+      const lol = hump(gt, 3.4, 3.8, 11, 11.6);
+      if (lol > 0) armTo(F, false, lerpPt(F.hand2, [F.head[0] + 9, F.head[1] + 6], lol));
+      XF.hand2Z = lerp(-SHO_W, -2, lol);
+      o.f = gt < 2.6 ? 'open' : 'laugh';
+      o.bare = this.c && this.c.bare;
+      o.after.push(() => this.brolly(w.woman, open, 0));
+      return o;
+    }
+    if (act === 'poppins') {
+      const raise = hump(gt, 0.7, 1.5, 10.6, 11.6);
+      armTo(F, true, lerpPt(F.hand, [F.shoulder[0] + 8, F.shoulder[1] - 3], raise));
+      XF.handZ = 6;
+      const lift = ramp(gt, 2.4, 4.2) * (1 - ramp(gt, 9.2, 9.8));
+      const grab = hump(gt, 3.2, 4, 9.2, 9.8);
+      this.flight(w.woman, F, XF, w.man, M, XM, lift, grab, t, 'n');
+      o.wom = [8 * lift, lift * (44 + Math.sin(t * 2.6) * 5), 0];
+      o.tilt = -0.2 * lift + Math.sin(t * 2.1) * 0.06 * lift;
+      o.man = [0, 5 * grab * Math.max(0, Math.sin(t * 2.6)), -13 * hump(gt, 2.6, 3.6, 9.8, 11)];
+      o.view = 1.5 * lift;
+      o.f = lift > 0.2 ? 'laugh' : gt > 9.8 ? 'laugh' : 'smile';
+      o.m = gt > 2.6 && gt < 9.8 ? 'open' : 'frown';
+      const flip = ramp(gt, 9, 9.15) * (1 - ramp(gt, 11.4, 11.9));
+      o.after.push(() => this.brolly(w.woman, hump(gt, 0.3, 1, 11.7, 12.3), flip));
+      return o;
+    }
+    if (act === 'balloon') {
+      const pops = [6.1, 6.9, 7.7];
+      const left = 1 - pops.reduce((a, b) => a + ramp(et, b, b + 0.55), 0) / 3;
+      const lift = ramp(et, 1.7, 3.6) * left;
+      const grab = hump(et, 2.6, 3.4, 7.7, 8.2);
+      const raise = hump(et, 0.4, 1.2, 8.2, 8.8);
+      armTo(M, true, lerpPt(M.hand, [M.head[0] + 5, M.head[1] - 12], raise));
+      XM.handZ = lerp(SHO_W, 6, raise);
+      this.flight(w.man, M, XM, w.woman, F, XF, lift, grab, t, 'f');
+      o.man = [8 * lift, lift * (40 + Math.sin(t * 2.4) * 4), -2 * lift];
+      o.wom = [0, 0, 11 * hump(et, 2, 3, 8.4, 9.6)];
+      o.view = 1.9 * Math.max(lift, raise * 0.7);
+      o.m = et < 1.8 ? 'laugh' : et < 8.4 ? 'open' : 'frown';
+      o.f = et > 2 && et < 8 ? 'open' : et > 8.2 && et < 10.4 ? 'laugh' : 'smile';
+      const giggle = hump(et, 8.5, 8.9, 10.2, 10.8);
+      armTo(F, false, lerpPt(F.hand2, [F.head[0] + 9, F.head[1] + 6], giggle));
+      if (giggle > 0) XF.hand2Z = lerp(XF.hand2Z ?? -SHO_W, -2, giggle);
+      this.c = { rig: w.man, t, tilt: 0, y: 0, dx: 0, sx: 1, sy: 1 - 0.2 * (et > 8.25 ? Math.exp(-(et - 8.25) * 6) * Math.cos((et - 8.25) * 18) : 0), yaw: 0, nose: 0, dizzy: hump(et, 8.3, 8.5, 9.8, 10.3) };
+      o.after.push(() => {
+        if (et < 0.4 || et > 9) return;
+        const hand = w.man.arm.n.hand.getWorldPosition(V3());
+        let bang = null;
+        ['#FF5F52', '#FFC107', '#3D8BFF', '#22E07A', '#B26BE0', '#FF9BB3'].forEach((col, i) => {
+          const at = pops[Math.floor(i / 2)] + (i % 2) * 0.12;
+          const a = i * 1.05;
+          const grow = ramp(et, 0.4, 1.1);
+          const top = hand.clone().add(V3(Math.cos(a) * 13 + Math.sin(t * 2 + i) * 2, (36 + (i % 3) * 9) * grow, Math.sin(a) * 11));
+          if (et > at) { if (et < at + 0.55) bang = top; return; }
+          const b = this.prop(`balloon${i}`, () => { const g = new L3D.Node(); bit(g, col, [8.6, 10.4, 8.6], [0, 0, 0], { rough: 0.15 }); bit(g, col, [1.4, 1.4, 1.4], [0, -10.6, 0]); bit(g, '#FFFFFF', [1.4, 2.4, 1.2], [3, 4.4, 6.4], { shadow: false }); return g; }).g;
+          b.position.copy(top);
+          b.scale.setScalar(Math.max(0.05, grow));
+          boneTo(this.prop(`string${i}`, () => cordMesh('#E8EDF4', 0.22)).g, hand, top.clone().add(V3(0, -11 * grow, 0)), 10);
+        });
+        if (bang) this.say('Peng!', 'Pop!', w.lang, bang, 30);
+        if (et > 4.4 && et < 9) {
+          // The bird with the sharp beak.
+          const bird = this.prop('popper', () => { const q = new Bird3D(); return { g: q.root, q }; });
+          const f = ramp(et, 4.4, 5.9);
+          const away = Math.max(0, et - 8);
+          bird.q.pose(t, true);
+          bird.g.scale.setScalar(1.5);
+          bird.g.position.copy(hand).add(V3(lerp(150, 24 + Math.sin(t * 7) * 6, f) + away * 130, 40 + (1 - f) * 40 + away * 60, 4));
+          bird.g.rotation.y = away ? 0 : Math.PI;
+        }
+      });
+      return o;
+    }
+    if (act === 'eggbald') {
+      // It is so hot that breakfast gets done on his head.
+      const lift = hump(gt, 0.8, 1.5, 11.2, 11.9);
+      const low = hump(gt, 1.4, 2.4, 9.6, 10.6);
+      const S = squat3(0.72, 16);
+      armTo(S, false, [S.knee2[0] + 1, S.knee2[1] - 3]);
+      Object.assign(M, blendTo(M, S, low));
+      const hat = lerpPt([M.head[0], M.head[1] - 10], [M.shoulder[0] + 13, M.shoulder[1] + 17], ramp(gt, 1.5, 2.1) * (1 - ramp(gt, 10.8, 11.3)));
+      armTo(M, true, lerpPt(M.hand, hat, lift));
+      XM.handZ = lerp(SHO_W, 9, lift);
+      o.toupee = gt < 1.45 || gt > 11.3;
+      // Her hand above his head.
+      const over = hump(gt, 2.6, 3.4, 6.8, 7.4);
+      if (over > 0) {
+        const hp = w.man.head.localToWorld(V3(1, 20, 0));
+        const l = w.woman.body.worldToLocal(hp);
+        const D = clonePose(F);
+        armTo(D, true, [l.x, -l.y - (gt > 4.6 ? 3 + Math.sin(t * 18) * 1.4 : 0)]);
+        D.headTilt = 10;
+        Object.assign(F, blendTo(F, D, over));
+        XF.handZ = lerp(SHO_W, l.z, over);
+        XF.headYaw = -45 * over;
+      }
+      M.headTilt = lerp(M.headTilt || 0, gt > 8.4 ? 14 : -8, low);
+      o.m = gt < 3.6 ? 'smile' : gt < 4.6 ? 'open' : gt < 8.6 ? 'calm' : gt < 10.4 ? 'open' : 'smile';
+      o.f = gt < 2 ? 'open' : gt > 8.6 && gt < 12 ? 'laugh' : 'smile';
+      o.after.push(() => {
+        if (!o.toupee) {
+          const q = this.prop('wig', () => w.man.toupee.clone(), w.man.body).g;
+          const h = w.man.arm.n.hand.position;
+          q.position.set(h.x + 2, h.y - 5, h.z);
+          q.rotation.set(0, 0, 0.3);
+        }
+        if (gt > 2.7 && gt < 3.8) {
+          const e = this.prop('eggRaw2', () => { const g = new L3D.Node(); bit(g, '#F2DCC2', [2.6, 3.4, 2.6], [0, 0, 0], { rough: 0.5 }); return g; }, w.woman.body).g;
+          const h = w.woman.arm.n.hand.position;
+          e.position.set(h.x + 1, h.y - 3.4, h.z);
+        }
+        if (gt > 3.8 && gt < 12) {
+          const e = this.prop('eggHead', FIG.egg, w.man.head).g;
+          const k = ramp(gt, 3.8, 4.6);
+          const sl = ramp(gt, 8.6, 9.4);
+          e.scale.set(0.95 * k, 1, 0.95 * k);
+          e.position.set(lerp(-0.5, 9.2, sl), lerp(8.2, 0.6 - 5 * ramp(gt, 10, 12), ease(sl) ** 2), 0);
+          e.rotation.z = -1.5 * sl;
+          if (gt < 8.6 && Math.random() < dt * 8) this.s.world.puff(w.man.head.localToWorld(V3(rnd(-5, 5), 12, rnd(-5, 5))), V3(0, 24, 0), 0.8, 1.2, 0.55, '#FFFFFF');
+          if (gt > 4.7 && gt < 6.6 && Math.random() < dt * 14) this.s.world.puff(w.woman.arm.n.hand.getWorldPosition(V3()), V3(rnd(-3, 3), -30, 0), 0.2, 0.4, 1, '#FFFFFF');
+        }
+      });
+      return o;
+    }
+    if (act === 'snowball') {
+      const hit = gt - 3.25;
+      const form = hump(gt, 0.8, 1.5, 2, 2.5);
+      Object.assign(F, blendTo(F, (() => { const D = squat3(1, 50); armTo(D, true, [21, -9]); armTo(D, false, [21, -9]); return D; })(), form));
+      XF.handZ = lerp(SHO_W, 3, form);
+      XF.hand2Z = lerp(-SHO_W, -3, form);
+      const wind = hump(gt, 2.4, 2.8, 2.95, 3.1);
+      const thr = hump(gt, 2.95, 3.12, 3.4, 3.9);
+      const head = w.woman.body.worldToLocal(w.man.head.getWorldPosition(V3()));
+      if (wind > 0) { armTo(F, true, lerpPt(F.hand, [F.shoulder[0] - 5, F.shoulder[1] - 15], wind)); XF.handZ = lerp(SHO_W, 15, wind); }
+      if (thr > 0) { armTo(F, true, lerpPt(F.hand, [F.shoulder[0] + 4, F.shoulder[1] - 4], thr)); XF.handZ = lerp(XF.handZ ?? SHO_W, 24, thr); }
+      if (gt > 2.3 && gt < 6) XF.headYaw = -80 * hump(gt, 2.3, 2.7, 5.2, 6);
+      const lol = Math.max(hump(gt, 3.8, 4.2, 5.8, 6.3), hump(gt, 8.7, 9, 10.8, 11.4));
+      armTo(F, false, lerpPt(F.hand2, [F.head[0] + 9, F.head[1] + 6], lol));
+      XF.hand2Z = lerp(XF.hand2Z ?? -SHO_W, -2, lol);
+      // His answer is much bigger. Too big.
+      if (hit > 0) M.headTilt = 16 * hump(hit, 0, 0.08, 0.3, 0.9);
+      const wipe = hump(gt, 4.2, 4.6, 5.1, 5.5);
+      if (wipe > 0) { armTo(M, true, lerpPt(M.hand, [M.head[0] + 11, M.head[1] + Math.sin(t * 13) * 3], wipe)); XM.handZ = lerp(SHO_W, 2, wipe); }
+      const roll = hump(gt, 5.4, 5.9, 6.6, 7.1);
+      Object.assign(M, blendTo(M, (() => { const D = squat3(1, 46); armTo(D, true, [25, -14]); armTo(D, false, [25, -14]); return D; })(), roll));
+      const over = hump(gt, 6.7, 7.4, 8.3, 8.5);
+      if (over > 0) {
+        const D = clonePose(M);
+        const sh = Math.sin(t * 16) * 0.8;
+        armTo(D, true, [D.head[0] + 2 + sh, D.head[1] - 12]);
+        armTo(D, false, [D.head[0] + 2 + sh, D.head[1] - 12]);
+        Object.assign(M, blendTo(M, D, over));
+      }
+      const wide = Math.max(roll, over);
+      if (wide > 0) { XM.handZ = lerp(XM.handZ ?? SHO_W, 13, wide); XM.hand2Z = lerp(XM.hand2Z ?? -SHO_W, -13, wide); }
+      const plop = gt > 8.45 ? Math.exp(-(gt - 8.45) * 4) : 0;
+      this.c = { rig: w.man, t, tilt: 0, y: 0, dx: 0, sx: 1 + 0.12 * plop, sy: 1 - 0.24 * plop, yaw: 0, nose: ramp(gt, 9, 10) * (1 - ramp(gt, 11, 11.8)), dizzy: hump(gt, 8.5, 8.7, 10.4, 10.9) };
+      o.view = 0.45 * hump(gt, 6.4, 7.2, 8.6, 9.4);
+      o.m = hit < 0 ? 'smile' : hit < 2 ? 'open' : gt < 7 ? 'frown' : gt < 8.4 ? 'laugh' : 'open';
+      o.f = lol > 0.3 || thr > 0.3 ? 'laugh' : gt > 7 && gt < 8.5 ? 'open' : 'smile';
+      const ball = (k) => this.prop(k, () => { const g = new L3D.Node(); bit(g, '#FBFDFF', [1, 1, 1], [0, 0, 0], { rough: 0.95 }); return g; }).g;
+      o.after.push(() => {
+        if (gt > 1.4 && gt < 3.25) {
+          const b = ball('sb1');
+          const h = w.woman.arm.n.hand.getWorldPosition(V3());
+          const face = w.man.head.localToWorld(V3(5, 1, -6));
+          b.position.copy(h);
+          b.scale.setScalar(4.4 * ramp(gt, 1.4, 1.9));
+          if (gt > 3.05) b.position.lerp(face, (gt - 3.05) / 0.2);
+        }
+        this.once('sb1', gt > 3.25 && gt < 5, () => { const p = w.man.head.localToWorld(V3(6, 1, -6)); for (let i = 0; i < 9; i += 1) this.s.world.puff(p, V3(rnd(-20, 50), rnd(-10, 50), rnd(-20, 50)), rnd(0.8, 1.6), 0.8, 0.95, '#FFFFFF'); });
+        if (gt > 3.25 && gt < 5.1) this.prop('sbFace', () => { const g = new L3D.Node(); [[7, 1, -2.6, 3, 5.4, 5.4], [8.4, -2, 1.4, 2, 3.6, 4], [6, 5, -3, 3, 2.6, 4]].forEach(([x, y, z, a, b, d]) => bit(g, '#FBFDFF', [a, b, d], [x, y, z], { rough: 0.95 })); return g; }, w.man.head).g.scale.setScalar(1 - 0.75 * ramp(gt, 4.5, 5.1));
+        if (gt > 5.5 && gt < 8.5) {
+          const b = ball('sb2');
+          const m = w.man.arm.n.hand.getWorldPosition(V3()).add(w.man.arm.f.hand.getWorldPosition(V3())).multiplyScalar(0.5);
+          const r = 15 * ramp(gt, 5.5, 6.6);
+          const f = ramp(gt, 8.25, 8.5);
+          b.scale.setScalar(Math.max(0.1, r));
+          b.position.copy(m).add(V3(0, 7 * over - f * 14, 0));
+        }
+        this.once('sb2', gt > 8.5, () => { const p = w.man.head.getWorldPosition(V3()); for (let i = 0; i < 16; i += 1) this.s.world.puff(p.clone().add(V3(rnd(-8, 8), rnd(0, 14), rnd(-8, 8))), V3(rnd(-60, 60), rnd(-10, 50), rnd(-30, 50)), rnd(1.4, 2.6), 1.1, 0.95, '#FFFFFF'); });
+        if (gt > 8.5 && gt < 11.6) {
+          const n = this.prop('sbHat', () => { const g = new L3D.Node(); bit(g, '#FBFDFF', [10.4, 8, 10.4], [-1, 5.4, 0], { rough: 0.95 }); bit(g, '#FBFDFF', [6.6, 5, 6.6], [0, 12, 1], { rough: 0.95 }); return g; }, w.man.head).g;
+          n.scale.setScalar(1 - 0.9 * ramp(gt, 10.8, 11.6));
+        }
+      });
+      return o;
+    }
+    return null;
+  }
+
+  /** Umbrella in the near hand of a person; flip turns it inside out. */
+  brolly(rig, open, flip) {
+    if (open < 0.02) return;
+    const u = this.prop('brolly', PROPS.umbrella, rig.body).g;
+    u.position.copy(rig.arm.n.hand.position);
+    u.rotation.set(0, 0, -0.08);
+    const k = u.userData.canopy;
+    const s = Math.max(0.12, open);
+    k.scale.set(s, lerp(2.2 - 1.2 * s, -1.3, flip), s);
+  }
+}
 /** Can this browser draw WebGL 2? Checked once. */
 let WEBGL_OK = null;
 function supported() {
@@ -10015,7 +12295,7 @@ return {
 })();
 
 
-const VERSION = '1.6.1';
+const VERSION = '1.7.0';
 const CARD_TAG = 'weather-go-by-lutarym';
 const EDITOR_TAG = 'weather-go-by-lutarym-editor';
 const REFRESH_MS = 30 * 60 * 1000;

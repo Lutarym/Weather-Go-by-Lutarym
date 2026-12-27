@@ -2,7 +2,7 @@
 
 ![Weather Go](docs/Weather-go.png)
 
-Version 1.6.1
+Version 1.7.0
 
 Lovelace custom card for Home Assistant: is the weather right for your activity today?
 
@@ -47,6 +47,30 @@ The other activities have their own comedy too:
 | `sailing` | reefed sail and a wave in the face | he bails out the boat | the penguin on its floe | a bucket of sea water over the head |
 | `football` | the wind blows the ball back onto his head | he slips into a puddle, the keeper stands under an umbrella | a snowman keeps goal and the ball is frozen in a block of ice | the ball melts and the keeper takes a nap |
 | `bbq` | hat and parasol fly away and the cook flutters at the grill like a flag | he holds the umbrella over the grill instead of himself | he warms his backside until it smokes | the bottle over the head until it steams |
+
+Every activity has a second comedy for each reason. The two take turns:
+
+| Activity | Storm | Rain | Cold | Heat |
+|---|---|---|---|---|
+| `running` | he leans flat on the wind until it stops and he falls on his face | a frog moves in on his head | a penguin joins his exercises | he melts into a puddle |
+| `bike` | flying underpants land on his head | snorkel and mask, and a fish swims past | his breath freezes into a block of ice | a mosquito, and he slaps himself |
+| `walking` | the umbrella lifts her off and he holds on to her foot | he takes a shower with cap and brush, singing | a snowball fight, and his giant snowball lands on his own head | she fries an egg on his bald head |
+| `boating` | flying underpants for the captain | it rains fish | frozen breath | the fan |
+| `sailing` | flying fish slap him in the face | a shower on board | he is snowed in until he is a snowman | the mosquito |
+| `football` | leaning on the wind | the snorkel | the snowman | an egg fried on the ground |
+| `bbq` | flying underpants | it rains fish | the penguin joins in | the fan |
+
+There is more to laugh about in good weather as well:
+
+- **Running:** the dog carries a stick that is far too long and the runner has to jump over it; a swarm of bees explains the final sprint
+- **Cycling:** legs stretched out for joy on the descent, and a chewing gum bubble that bursts in his face
+- **Walking:** a bunch of balloons carries him off, she holds him by the shoe, and a bird pops the balloons one by one; her chewing gum bubble bursts as well
+- **Boating:** a sheep on water skis, and he fishes up an old boot
+- **Sailing:** a flying fish in the first gust, and a gull that steals his sandwich
+- **Football:** a ball that whizzes away like a balloon, and a dog that runs off with the ball so that he kicks into the air and lands on his seat
+- **Grilling:** a jet of flame that blackens the cook's face, and a ketchup bottle that hits the wrong target
+
+Now and then something odd passes in the background, depending on the weather: a UFO with a cow, a flying pig, a hen on a skateboard, a sheep on a pogo stick, a cow blown away by the storm, ducks under an umbrella, sliding penguins, a snowman on skis, a penguin on holiday and others.
 
 When there is too little wind for sailing, the sailor yawns and then blows into the sail himself.
 
