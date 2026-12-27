@@ -2,7 +2,7 @@
 
 ![Weather Go](docs/Weather-go.png)
 
-Version 1.6.0
+Version 1.6.1
 
 Lovelace custom card for Home Assistant: is the weather right for your activity today?
 

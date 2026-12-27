@@ -1,6 +1,6 @@
 /**
  * weather-go-by-lutarym.js
- * Version 1.6.0
+ * Version 1.6.1
  * Lovelace Custom Card for Home Assistant: "is the weather right for X?"
  *
  * Fetches an hourly forecast from Open-Meteo (DWD ICON, no API key) for the
@@ -1923,9 +1923,40 @@ function clonePose(P) {
   return o;
 }
 
-/** Blends two poses point by point. */
+/** A limb end between two places: swings around its joint, always past the front. */
+function swingMix(ja, a, jb, b, j, f) {
+  const u = [a[0] - ja[0], a[1] - ja[1]];
+  const w = [b[0] - jb[0], b[1] - jb[1]];
+  const line = lerpPt(a, b, f);
+  const k = ease((Math.hypot(b[0] - a[0], b[1] - a[1]) - 6) / 14);
+  if (k <= 0) return line;
+  const r = lerp(Math.hypot(u[0], u[1]), Math.hypot(w[0], w[1]), f);
+  // An arm goes back only past the hip, never over the top.
+  const turn = (q) => { const g = Math.atan2(q[1], q[0]); return g < -2.4 ? g + Math.PI * 2 : g; };
+  const g = lerp(turn(u), turn(w), f);
+  return lerpPt(line, [j[0] + Math.cos(g) * r, j[1] + Math.sin(g) * r], k);
+}
+
+/** Blends two poses. Trunk, head and arms turn in their joints, so no bone shrinks on the way. */
 function mixPose(A, B, f) {
   const o = {};
+  mixPoints(o, A, B, f);
+  if (!(A.hip && B.hip && A.shoulder && B.shoulder)) return o;
+  const about = (key, joint) => {
+    if (A[key] && B[key]) o[key] = swingMix(A[joint], A[key], B[joint], B[key], o[joint], f);
+  };
+  about('shoulder', 'hip');
+  about('head', 'shoulder');
+  about('hand', 'shoulder');
+  about('hand2', 'shoulder');
+  if (o.hand) o.elbow = ik(o.shoulder, o.hand, 14, 13, -1);
+  if (o.hand2) o.elbow2 = ik(o.shoulder, o.hand2, 14, 13, -1);
+  if (o.ankle) o.knee = ik(o.hip, o.ankle, LEG.thigh, LEG.shin, 1);
+  if (o.ankle2) o.knee2 = ik(o.hip, o.ankle2, LEG.thigh, LEG.shin, 1);
+  return o;
+}
+
+function mixPoints(o, A, B, f) {
   Object.keys(B).forEach((key) => {
     const a = A[key];
     const b = B[key];
@@ -1933,7 +1964,21 @@ function mixPose(A, B, f) {
     else if (typeof b === 'number' && typeof a === 'number') o[key] = lerp(a, b, f);
     else o[key] = b;
   });
-  return o;
+}
+
+/**
+ * Bend of an arm or a leg in space. Both bones keep their length; pole says
+ * where elbow or knee points to. Returns the middle joint.
+ */
+function limbJoint(a, b, l1, l2, pole) {
+  const u = V3().subVectors(b, a);
+  const d = Math.max(1e-4, u.length());
+  u.multiplyScalar(1 / d);
+  const p = pole.clone().addScaledVector(u, -pole.dot(u));
+  const pl = p.length();
+  if (pl > 1e-5) p.multiplyScalar(1 / pl);
+  const c = clamp((l1 * l1 + d * d - l2 * l2) / (2 * d), -l1, l1);
+  return a.clone().addScaledVector(u, c).addScaledVector(p, Math.sqrt(Math.max(0, l1 * l1 - c * c)));
 }
 
 /** Piecewise keys [time, value, ease into this key]. */
@@ -2153,6 +2198,9 @@ function arcGeo(radius, tube, arc, key) {
     return g;
   });
 }
+
+/** Time step of the running picture; snap: a still, without transitions. */
+const BODY = { dt: 0.016, snap: false };
 
 class Person3D {
   /**
@@ -2392,12 +2440,112 @@ class Person3D {
   }
 
   /**
+   * Nobody jumps from one posture into the next: where a new pose does not
+   * go on from the last picture, the difference is worked off softly.
+   */
+  _soften(P, x) {
+    const now = {
+      hip: [...P.hip], shoulder: [...P.shoulder], head: [...P.head],
+      hand: [...P.hand, x.handZ ?? SHO_W + 0.6], hand2: [...P.hand2, x.hand2Z ?? -SHO_W - 0.6],
+      ankle: [...P.ankle, x.footZ ?? HIP_W], ankle2: [...P.ankle2, x.foot2Z ?? -HIP_W],
+      turn: [P.headTilt || 0, x.headYaw || 0, x.headLean || 0, x.chestYaw || 0],
+      feet: [P.footAng || 0, P.footAng2 || 0, x.footYaw || 0, x.foot2Yaw || 0],
+    };
+    const dt = Math.max(1e-3, BODY.dt);
+    const M = BODY.snap ? null : this._last;
+    const next = {};
+    Object.keys(now).forEach((k) => {
+      const raw = now[k];
+      let off = raw.map(() => 0);
+      let v = raw.map(() => 0);
+      const m = M && M[k];
+      let out = raw;
+      if (m) {
+        const q = dt / m.dt;
+        // Where the last movement would lead, against where the pose is.
+        const jump = Math.hypot(...raw.map((r, i) => r - m.raw[i] - (m.raw[i] - m.raw0[i]) * q));
+        off = m.off;
+        v = m.v;
+        // A quick stride is no jump: the faster it already goes, the more is allowed.
+        const was = Math.hypot(...raw.map((r, i) => m.raw[i] - m.raw0[i])) * q;
+        const is = Math.hypot(...raw.map((r, i) => r - m.raw[i]));
+        if (jump > (k === 'turn' || k === 'feet' ? 9 : 3.2) + was + is * 0.5) {
+          off = raw.map((r, i) => m.out[i] - r);
+          v = raw.map(() => 0);
+        }
+        // Critically damped way back to the pose, about a third of a second.
+        const w = 13;
+        const e = Math.exp(-w * dt);
+        const o2 = off.map((o, i) => (o + (v[i] + w * o) * dt) * e);
+        v = off.map((o, i) => (v[i] - w * (v[i] + w * o) * dt) * e);
+        off = o2;
+        out = raw.map((r, i) => r + off[i]);
+      }
+      next[k] = { raw, raw0: m ? m.raw : raw, dt, off, v, out };
+      now[k] = out;
+    });
+    this._last = next;
+    ['hip', 'shoulder', 'head'].forEach((k) => { P[k] = now[k]; });
+    [['hand', 'handZ'], ['hand2', 'hand2Z'], ['ankle', 'footZ'], ['ankle2', 'foot2Z']].forEach(([k, z]) => {
+      P[k] = now[k].slice(0, 2);
+      x[z] = now[k][2];
+    });
+    [P.headTilt, x.headYaw, x.headLean, x.chestYaw] = now.turn;
+    [P.footAng, P.footAng2, x.footYaw, x.foot2Yaw] = now.feet;
+  }
+
+  /** Hips sink when a leg would be too short, the trunk bends towards a hand that is too far away. */
+  _reach(P, x) {
+    const move = (keys, dx, dy) => keys.forEach((k) => { P[k] = [P[k][0] + dx, P[k][1] + dy]; });
+    const leg = LEG.thigh + LEG.shin - 0.15;
+    for (let i = 0; i < 2; i += 1) {
+      [['ankle', 'footZ', 1], ['ankle2', 'foot2Z', -1]].forEach(([k, z, sd]) => {
+        const r = [P[k][0] - P.hip[0], P[k][1] - P.hip[1], x[z] - sd * HIP_W];
+        const d = Math.hypot(...r);
+        const m = Math.min(6, d - leg);
+        if (m > 0) move(['hip', 'shoulder', 'head'], (r[0] / d) * m, (r[1] / d) * m);
+      });
+    }
+    const most = 28.6;
+    const need = (g) => {
+      const s = rotAround(P.shoulder, P.hip, g);
+      let n = 0;
+      [['hand', 'handZ', 1], ['hand2', 'hand2Z', -1]].forEach(([k, z, sd]) => {
+        const low = clamp((P[k][1] - P.shoulder[1]) / 6, 0, 1);
+        n = Math.max(n, (Math.hypot(P[k][0] - s[0], P[k][1] - s[1] - 1.2, x[z] - sd * SHO_W) - most) * low);
+      });
+      return n;
+    };
+    const n0 = need(0);
+    const sd = need(1) <= need(-1) ? 1 : -1;
+    let a = 0;
+    let best = n0;
+    for (let g = 2; n0 > 0.01 && g <= (sd > 0 ? 46 : 12); g += 2) {
+      const n = need(g * sd);
+      if (n >= best) break;
+      best = n;
+      a = g;
+      if (n <= 0) break;
+    }
+    if (a && best <= 0) {
+      let lo = a - 2;
+      for (let i = 0; i < 6; i += 1) { const m = (lo + a) / 2; if (need(m * sd) > 0) lo = m; else a = m; }
+    }
+    this._bow = BODY.snap || this._bow === undefined ? a * sd : lerp(this._bow, a * sd, Math.min(1, BODY.dt * 9));
+    if (Math.abs(this._bow) < 0.05) return;
+    P.shoulder = rotAround(P.shoulder, P.hip, this._bow);
+    P.head = rotAround(P.head, P.hip, this._bow);
+  }
+
+  /**
    * Sets the body from a side view pose. Extra options:
    *   headYaw     degrees, turns the head (looking back etc.)
    *   handZ/hand2Z   lateral position of near/far hand (default: at the side)
    *   footZ/foot2Z   lateral position of the feet
    */
   apply(P, x = {}) {
+    this._soften(P, x);
+    this._reach(P, x);
     const v = (p, z) => V3(p[0], -p[1], z);
     const hip = v(P.hip, 0);
     const sh = v(P.shoulder, 0);
@@ -2414,8 +2562,13 @@ class Person3D {
       const L = this.leg[s];
       const z = zOver ?? zSign * HIP_W;
       const h = V3(hip.x, hip.y, zSign * HIP_W);
-      const k = v(P[kneeK], (zSign * HIP_W + z) / 2);
       const a = v(P[ankleK], z);
+      // A knee only bends forward, and a leg does not grow.
+      const u = V3().subVectors(a, h);
+      const far = (LEG.thigh + LEG.shin) * 1.02;
+      if (u.length() > far) a.copy(h).addScaledVector(u, far / u.length());
+      u.normalize();
+      const k = limbJoint(h, a, LEG.thigh, LEG.shin, V3(-u.y, u.x, zSign * 0.08));
       boneTo(L.thigh, h, k, LEG.thigh);
       boneTo(L.shin, k, a, LEG.shin);
       L.shoe.position.copy(a);
@@ -2425,13 +2578,69 @@ class Person3D {
     const ln = legSide('n', 'knee', 'ankle', 'footAng', 1, x.footZ);
     const lf = legSide('f', 'knee2', 'ankle2', 'footAng2', -1, x.foot2Z);
 
-    // Arms. Elbows come from the side view, set between shoulder and hand.
+    // Arms. The pose says where the hands are, the elbows follow from how an
+    // arm is built: back when it hangs, down when it reaches forward, to the
+    // front and outwards when it is raised.
+    const up = V3().subVectors(sh, hip).normalize();
+    const fw = V3(up.y, -up.x, 0);
+    const depth = (p, rx, rz) => {
+      // How deep a point is inside the trunk: [0..1, forward part].
+      const q = V3().subVectors(p, hip);
+      const h = q.dot(up);
+      const f = q.dot(fw);
+      const e = Math.hypot(f / rx, p.z / rz);
+      const ends = clamp((h + 3) / 4, 0, 1) * clamp((LEG.torso + 2 - h) / 4, 0, 1);
+      return [Math.max(0, 1 - e) * ends, f, ends];
+    };
     const armSide = (s, elbowK, handK, zSign, zOver) => {
       const A = this.arm[s];
       const shoulder = V3(sh.x, sh.y - 1.2, zSign * SHO_W);
+      const elbowOf = (S, H) => {
+        const u = V3().subVectors(H, S).normalize();
+        const over = Math.max(0, u.dot(up));
+        const across = clamp(-u.z * zSign, 0, 1);
+        const pole = V3(u.y, -u.x, 0).multiplyScalar(1 - across * 0.6)
+          .addScaledVector(up, -0.2 - 0.6 * across)
+          .addScaledVector(fw, -0.08 + 0.75 * across);
+        pole.z += zSign * (0.3 + 0.6 * over);
+        const [deep] = depth(limbJoint(S, H, 14, 13, pole), 8.5, 11);
+        pole.z += zSign * deep * 3;
+        // The elbow swings round to its new side, it does not flip.
+        const across2 = (q) => q.addScaledVector(u, -q.dot(u)).normalize();
+        across2(pole);
+        const was = !BODY.snap && this._pole && this._pole[s];
+        if (was) {
+          const p = across2(was.clone());
+          const b = V3(u.y * p.z - u.z * p.y, u.z * p.x - u.x * p.z, u.x * p.y - u.y * p.x);
+          const g = Math.atan2(pole.dot(b), pole.dot(p));
+          const most = BODY.dt * 10;
+          const go = clamp(g * (1 - Math.exp(-BODY.dt * 18)), -most, most);
+          pole.copy(p).multiplyScalar(Math.cos(go)).addScaledVector(b, Math.sin(go));
+        }
+        (this._pole || (this._pole = {}))[s] = pole.clone();
+        return limbJoint(S, H, 14, 13, pole);
+      };
       const hz = zOver ?? zSign * (SHO_W + 0.6);
       const hand = v(P[handK], hz);
-      const elbow = v(P[elbowK], lerp(shoulder.z, hz, 0.5) + zSign * 1.4);
+      // Hands stay outside of the trunk.
+      const [deep, f, ends] = depth(hand, 8, 9);
+      if (deep > 0) {
+        const rim = 8 * Math.sqrt(Math.max(0, 1 - (hand.z / 9) ** 2));
+        hand.addScaledVector(fw, ((f < -2.5 ? -rim : rim) - f) * ends);
+      }
+      // The shoulder gives a little when the arm reaches far, then it is out.
+      const r = V3().subVectors(hand, shoulder);
+      let d = r.length();
+      if (d < 1e-3) { r.copy(fw); d = 1; }
+      r.multiplyScalar(1 / d);
+      const give = clamp((d - 21) * 0.4, 0, 2.6);
+      shoulder.addScaledVector(r, give);
+      hand.copy(shoulder).addScaledVector(r, clamp(d - give, 7, 26.8));
+      const elbow = elbowOf(shoulder, hand);
+      // Whatever the hand holds goes where the hand really is.
+      P[handK] = [hand.x, -hand.y];
+      P[elbowK] = [elbow.x, -elbow.y];
+      if (zOver !== undefined && zOver !== null) x[s === 'n' ? 'handZ' : 'hand2Z'] = hand.z;
       boneTo(A.upper, shoulder, elbow, 14);
       boneTo(A.fore, elbow, hand, 13);
       A.hand.position.copy(hand);
@@ -4626,11 +4835,14 @@ class WalkScene3D {
   /** Single still frame at the final pace, for reduced motion. */
   still() {
     this.pace = this.paceTarget;
+    BODY.snap = true;
     this.step(0.016);
+    BODY.snap = false;
   }
 
   step(dt) {
     this.t += dt;
+    BODY.dt = dt;
     this.pace += (this.paceTarget - this.pace) * Math.min(1, dt * 1.5);
     this.plan(dt, this.pace);
     this.update(dt);
@@ -5262,6 +5474,10 @@ class WalkScene3D {
     this.woman.setEyes(XF.eyes ?? (mouthF === 'laugh' ? 0.4 : 1));
     this.man.apply(M, XM);
     this.woman.apply(F, XF);
+    if (umb) {
+      const uh = umb.far ? M.hand2 : M.hand;
+      this.umbrella.position.set(this.manBase.x + manOff + uh[0], -uh[1], this.manBase.z + (umb.far ? XM.hand2Z : XM.handZ));
+    }
     if (XM.roll) this._rollTorso(this.man, XM.roll);
     if (XF.roll) this._rollTorso(this.woman, XF.roll);
 
@@ -5929,11 +6145,14 @@ class BikeScene3D {
 
   still() {
     this.pace = this.paceTarget;
+    BODY.snap = true;
     this.step(0.016);
+    BODY.snap = false;
   }
 
   step(dt) {
     this.t += dt;
+    BODY.dt = dt;
     this.pace += (this.paceTarget - this.pace) * Math.min(1, dt * 1.5);
     this.plan(dt, this.pace);
     this.update(dt);
@@ -6315,6 +6534,7 @@ class BikeScene3D {
     }
     this.rider.root.position.set(0, 0, riderZ);
     this.rider.apply(P, X);
+    if (bottleIn) this.handBottle.position.set(P.hand[0] * PS, -P.hand[1] * PS, riderZ + X.handZ * PS);
     this.rider.setMouth(mouthO ? 'open' : (reason === 'hot' || reason === 'cold') && w > 0.5 ? 'frown' : 'calm');
     this.rider.setBrows(mouthO ? 0.9 : 0, 0);
     const m = this.mood || {};
@@ -6473,6 +6693,22 @@ function sitPose3(h, lean = 0, feet = [25, 21]) {
   P.knee2 = kneeOf(P.hip, P.ankle2, true);
   armTo(P, true, [P.knee[0] - 3, P.knee[1] - 3]);
   armTo(P, false, [P.knee2[0] - 3, P.knee2[1] - 3]);
+  return P;
+}
+
+/** Out of breath: seat back, knees bent, both hands propped on the knees. */
+function propPose3(breath = 0) {
+  const P = standPose3();
+  P.hip = [-9, -STAND_HIP + 7];
+  P.shoulder = rotAround([P.hip[0], P.hip[1] - LEG.torso], P.hip, 52 + breath);
+  P.head = [P.shoulder[0] + 9, P.shoulder[1] - 7.5];
+  P.headTilt = 14;
+  P.ankle = [2, -3];
+  P.ankle2 = [-2, -3];
+  P.knee = kneeOf(P.hip, P.ankle);
+  P.knee2 = kneeOf(P.hip, P.ankle2);
+  armTo(P, true, [P.knee[0] + 1, P.knee[1] - 3]);
+  armTo(P, false, [P.knee2[0] + 1, P.knee2[1] - 3]);
   return P;
 }
 
@@ -6891,11 +7127,14 @@ class Stage3D {
   /** Single still frame at the final pace, for reduced motion. */
   still() {
     this.pace = this.paceTarget;
+    BODY.snap = true;
     this.step(0.016);
+    BODY.snap = false;
   }
 
   step(dt) {
     this.t += dt;
+    BODY.dt = dt;
     this.pace += (this.paceTarget - this.pace) * Math.min(1, dt * 1.5);
     this.update(dt);
     this.world.step(dt, this.frame(), this.cam);
@@ -7272,19 +7511,30 @@ class RunScene3D extends Stage3D {
     this.off = lerp(this.off, 0, Math.min(1, dt * 3));
     let nose = 0;
     let sweat = 0;
+    let manTurn = 0;
 
     if (gag === 'wind') {
       // The dog takes off and flies on its leash like a kite.
       const k = hump(gt, 2, 4, 9.2, 10.6);
       const g = wobble(t * 1.5, 2);
       const pull = hump(gt, 1.4, 2.4, 10, 11);
-      const W2 = clonePose(P);
-      bend(W2, 15 + 5 * g);
-      armTo(W2, false, [W2.shoulder[0] - 21, W2.shoulder[1] + 2 - 7 * k], 1);
-      armTo(W2, true, [W2.head[0] + 9, W2.head[1] - 1], -1);
+      // He turns to the dog, digs his heels in and holds on with both hands.
+      const W2 = standPose3();
+      W2.hip = [-5, -STAND_HIP + 5];
+      W2.shoulder = rotAround([W2.hip[0], W2.hip[1] - LEG.torso], W2.hip, -15 - 6 * g * k);
+      W2.head = [W2.shoulder[0] + 1.5, W2.shoulder[1] - 10.3];
+      W2.headTilt = -16 * k;
+      W2.ankle = [13, -3.6];
+      W2.footAng = -9;
+      W2.ankle2 = [-5, -3];
+      W2.footAng2 = 0;
+      const tug = Math.sin(t * 5.3) * 1.6;
+      armTo(W2, true, [W2.shoulder[0] + 20 + tug, W2.shoulder[1] + 5 - 9 * k]);
+      armTo(W2, false, [W2.shoulder[0] + 23 + tug, W2.shoulder[1] + 3 - 9 * k]);
       P = blendTo(P, W2, pull);
-      X.handZ = lerp(X.handZ ?? SHO_W, 3, pull);
-      X.hand2Z = -SHO_W - 3;
+      X.handZ = lerp(X.handZ ?? SHO_W, 2.5, pull);
+      X.hand2Z = lerp(X.hand2Z ?? -SHO_W, -2.5, pull);
+      manTurn = -Math.PI * pull;
       this.off = pull * (-6 + 7 * wobble(t * 0.9, 5));
       dogAt = [lerp(30, -66, ramp(gt, 1.6, 2.6)) + 40 * ramp(gt, 10.6, 12), lerp(0, 62 + 12 * g, k), lerp(-30, -14, k)];
       dogTurn = Math.sin(t * 2.1) * 0.35 * k;
@@ -7330,12 +7580,7 @@ class RunScene3D extends Stage3D {
       const k = hump(gt, 3.4, 4.2, 6.6, 7.2);
       const c = hump(gt, 7, 7.7, 10.2, 11);
       if (k > 0) {
-        const c2 = standPose3();
-        const br = Math.sin(t * 7) * 2;
-        bend(c2, 48 + br);
-        c2.headTilt = 12;
-        armTo(c2, true, [6.5, -26], -1);
-        armTo(c2, false, [5, -26], -1);
+        const c2 = propPose3(Math.sin(t * 7) * 2);
         P = blendTo(P, c2, k);
         X.handZ = lerp(X.handZ ?? SHO_W, HIP_W + 1, k);
         X.hand2Z = lerp(X.hand2Z ?? -SHO_W, -HIP_W - 1, k);
@@ -7367,6 +7612,7 @@ class RunScene3D extends Stage3D {
     const x = this.s + this.off;
     const y = this.route.height(x);
     this.man.root.position.set(x, y + lift, -8);
+    this.man.root.rotation.y = manTurn;
     this.man.apply(P, X);
     this.face(this.man, mouth);
     this.bottle.visible = !!bottle;
@@ -7968,8 +8214,8 @@ class BoatScene3D extends WaterScene3D {
       // Bails out the boat, bucket by bucket, while she stays dry.
       const u = (gt % 1.7);
       const lean = keyed([[0, 34], [0.35, 38], [0.8, 8], [1.05, 4], [1.3, 4], [1.7, 34]], u, lerp);
-      const c = sitPose3(21, lean, [23, 14]);
-      const b = this.bail(this.man, u, [27, -17], [31, -43]);
+      const c = sitPose3(21, lean, [15, 9]);
+      const b = this.bail(this.man, u, [22, -13], [31, -45]);
       armTo(c, true, b.hand, -1);
       armTo(c, false, [b.hand[0] - 2, b.hand[1] + 1], -1);
       P = blendTo(P, c, ramp(gt, 0, 0.5));
@@ -8020,6 +8266,8 @@ class BoatScene3D extends WaterScene3D {
       XF.hand2Z = -7;
     }
     this.man.root.rotation.y = this.manYaw;
+    // Turned to the side he sits in the middle, so his feet stay on board.
+    this.man.root.position.z = 13 + this.manYaw * 15;
     this.man.apply(P, XM);
     this.woman.apply(Q, XF);
     this.face(this.man, mm);
@@ -8535,21 +8783,28 @@ class FootballScene3D extends Stage3D {
   }
 
   /** Run-up, shot and follow-through; h seconds after the kick. */
-  _kick(P, h) {
+  _kick(P, h, X = {}) {
     const w = hump(h, -0.42, -0.18, 0.4, 0.75);
     if (w <= 0) return P;
     const K = standPose3();
-    const lean = keyed([[-0.4, 6], [-0.12, -8], [0, 2], [0.18, -13], [0.5, 0]], h, lerp);
-    bend(K, lean);
-    K.ankle = keyed([[-0.4, [-6, -6]], [-0.14, [-29, -25]], [0, [12, -5]], [0.16, [31, -26]], [0.5, [6, -4]]], h, lerpPt);
-    K.footAng = keyed([[-0.4, 10], [-0.14, 60], [0, 26], [0.16, -20], [0.5, 0]], h, lerp);
+    // Thigh and knee as in a real instep kick: the thigh swings through
+    // first, the shin whips after it and is nearly straight at the ball.
+    bend(K, keyed([[-0.4, 5], [-0.16, -5], [0, 4], [0.2, -9], [0.55, 0]], h, lerp));
+    K.hip = [1, -STAND_HIP + 2];
+    const th = keyed([[-0.4, 0], [-0.17, -30], [0, 31], [0.17, 78], [0.34, 58], [0.58, 2]], h, lerp) * RAD;
+    const kn = keyed([[-0.4, 12], [-0.15, 88], [0, 30], [0.12, 8], [0.34, 42], [0.58, 6]], h, lerp) * RAD;
+    K.knee = [K.hip[0] + Math.sin(th) * LEG.thigh, K.hip[1] + Math.cos(th) * LEG.thigh];
+    K.ankle = [K.knee[0] + Math.sin(th - kn) * LEG.shin, Math.min(-3, K.knee[1] + Math.cos(th - kn) * LEG.shin)];
+    K.footAng = keyed([[-0.4, 5], [-0.15, 70], [0, 24], [0.17, -48], [0.34, -10], [0.58, 0]], h, lerp);
     K.ankle2 = [2, -3];
-    K.hip = [1, -STAND_HIP + 1.4];
-    K.knee = kneeOf(K.hip, K.ankle);
+    K.footAng2 = 0;
     K.knee2 = kneeOf(K.hip, K.ankle2);
-    const s = keyed([[-0.4, 0], [-0.14, 1], [0.16, -1], [0.5, 0]], h, lerp);
-    armTo(K, true, [K.shoulder[0] + 12 * s, K.shoulder[1] + 21 - 5 * Math.abs(s)], s > 0 ? -1 : 1);
-    armTo(K, false, [K.shoulder[0] - 15 * s, K.shoulder[1] + 18 - 7 * Math.abs(s)], s > 0 ? 1 : -1);
+    // The arms keep the balance, against the legs.
+    const s = keyed([[-0.4, 0], [-0.16, 1], [0.17, -1], [0.55, 0]], h, lerp);
+    armTo(K, true, [K.shoulder[0] + 13 * s, K.shoulder[1] + 22 - 5 * Math.abs(s)]);
+    armTo(K, false, [K.shoulder[0] - 15 * s, K.shoulder[1] + 21 - 9 * Math.abs(s)]);
+    X.handZ = SHO_W + 4 * w;
+    X.hand2Z = -SHO_W - 9 * w;
     return blendTo(P, K, w);
   }
 
@@ -8671,7 +8926,7 @@ class FootballScene3D extends Stage3D {
     let mouth = 'smile';
     let jump = 0;
     let roll2 = 0;
-    P = this._kick(P, gag ? 9 : h);
+    P = this._kick(P, gag ? 9 : h, X);
     let cheer = 0;
     if (goal) cheer = hump(h, fly + 0.1, fly + 0.4, 2.2, 2.6);
     if (cheer > 0) {
@@ -8737,7 +8992,7 @@ class FootballScene3D extends Stage3D {
       if (gag === 'wind') {
         const k = gt - 2.4;
         own = gt > 1.6 && gt < 3.2;
-        if (own) P = this._kick(P, k);
+        if (own) P = this._kick(P, k, X);
         if (k > 0) {
           if (k < 1.5) {
             // Out, stopped by the wind, and back against his head.
@@ -8830,11 +9085,8 @@ class FootballScene3D extends Stage3D {
         own = gt > 4.4 && gt < 8.4;
         const k = hump(gt, 4.4, 5, 7.8, 8.4);
         if (k > 0) {
-          const C = standPose3();
-          bend(C, 34);
+          const C = propPose3(-4);
           C.headTilt = 32;
-          armTo(C, true, [7, -25], -1);
-          armTo(C, false, [6, -25], -1);
           P = blendTo(P, C, k);
           X.handZ = HIP_W + 1;
           X.hand2Z = -HIP_W - 1;
@@ -9763,7 +10015,7 @@ return {
 })();
 
 
-const VERSION = '1.6.0';
+const VERSION = '1.6.1';
 const CARD_TAG = 'weather-go-by-lutarym';
 const EDITOR_TAG = 'weather-go-by-lutarym-editor';
 const REFRESH_MS = 30 * 60 * 1000;
