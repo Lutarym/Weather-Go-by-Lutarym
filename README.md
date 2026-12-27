@@ -1,5 +1,7 @@
 # Weather Go by Lutarym
 
+![Weather Go](docs/Weather-go.png)
+
 Version 1.4.0
 
 Lovelace custom card for Home Assistant: is the weather right for your activity today?
