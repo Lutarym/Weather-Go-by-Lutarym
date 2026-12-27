@@ -102,3 +102,7 @@ All options are also available in the visual editor. Languages: German and Engli
 ## Third-party software
 
 This card contains parts of [three.js](https://threejs.org) 0.186.1, MIT License, Copyright © 2010-2026 three.js authors.
+
+## Lizenz
+
+GNU General Public License v3.0 (GPL-3.0), siehe LICENSE.
