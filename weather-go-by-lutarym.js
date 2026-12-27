@@ -1,6 +1,6 @@
 /**
  * weather-go-by-lutarym.js
- * Version 1.5.0
+ * Version 1.6.0
  * Lovelace Custom Card for Home Assistant: "is the weather right for X?"
  *
  * Fetches an hourly forecast from Open-Meteo (DWD ICON, no API key) for the
@@ -12,9 +12,9 @@
  * or snow by amount, clouds by probability, wind moves trees, clouds and
  * rain, the sun shines when it is dry, breath clouds show when it is cold.
  *
- * Walking and cycling are drawn as real 3D scenes by the card's own small
+ * All activities are drawn as real 3D scenes by the card's own small
  * 3D engine (L3D, further down in this file). The card contains no
- * third-party code. Without WebGL 2 it falls back to the 2D scene.
+ * third-party code. Without WebGL 2 it falls back to the 2D scenes.
  *
  * INSTALLATION
  *   1. Copy the file to /config/www/weather-go-by-lutarym.js
@@ -1582,12 +1582,12 @@ class Renderer {
 
 return {
   DOUBLE, Vec3, Quat, Mat4, Color, Geometry, Outline, Node, Mesh, Swarm, Billboard, Dots, Strokes, Camera, CanvasTexture,
-  Renderer, lit, plain, box, ball, tube, cone, capsule, ring, disc, sheet, lathe, pyramid, pebble, flatShape, extrude,
+  Renderer, lit, plain, box, ball, tube, cone, capsule, ring, disc, sheet, lathe, pyramid, pebble, flatShape, extrude, gridShape,
 };
 })();
 
 /* ================================================================== *
- *  3D scenes (walking, cycling). Kept in their own scope.
+ *  3D scenes of all activities. Kept in their own scope.
  * ================================================================== */
 const LWG3D = (() => {
 /* ------------------------------------------------------------------ *
@@ -3023,12 +3023,21 @@ class Dino3D {
  *    length          route length in figure units
  *    height(x)       path height at x (periodic)
  *    beach(x)        0..1, how much the land at x opens to the sea
+ *    style           'path' (default), 'road', 'lawn' (no way, flat ground
+ *                    between z0 and z1) or 'water' (open sea)
+ *    land(x, z)      optional, own ground height everywhere (the coast)
+ *    paint(x, z, c)  optional, changes the ground colour c
+ *    treeZ           optional, where the trees begin
  *  }
  * ------------------------------------------------------------------ */
 const PATH_Z0 = -40;   // back edge of the path
 const PATH_Z1 = 24;    // front edge of the path
 const SEA_Y = -16;
 const MOUNT_P = 20 * 620; // the mountains repeat after this distance
+const NEAR_W = 2600;   // fine water of the open sea: width,
+const NEAR_Z0 = -480;  // from here
+const NEAR_Z1 = 420;   // to here,
+const NEAR_STEP = 20;  // spacing of its grid
 
 /**
  * Bare branches of a leaf tree in winter, in trunk units (trunk top at
@@ -3130,6 +3139,7 @@ class World3D {
   heightAt(x, z) {
     const R = this.route;
     const xw = wrap(x, 0, this.L);
+    if (R.land) return R.land(xw, z);
     const p = R.height(xw);
     const L = this.L;
     const tau = Math.PI * 2;
@@ -3244,6 +3254,8 @@ class World3D {
         this.scene.add(piece);
       }
     }
+
+    if (this.style === 'lawn' || this.style === 'water') { this._paintGround(); return; }
 
     // The path: its own strip on top, so its edges stay crisp.
     const x1 = L + 1800;
@@ -3416,12 +3428,14 @@ class World3D {
       if (z > this.z0 - 4 && z < this.z1 + 4) c.lerp(grassDark, 0.35);
       const sandK = b * clamp((-z - 30) / 20, 0, 1) + clamp((SEA_Y + 6 - y) / 8, 0, 1) * 0.9;
       if (sandK > 0) c.lerp(y < SEA_Y + 2 ? wetSand : sand, clamp(sandK, 0, 1));
+      if (this.route.paint) this.route.paint(x, z, c);
       if (wet > 0) c.multiplyScalar(1 - wet * 0.25);
       if (snowy > 0) c.lerp(snow, snowy * (0.85 + n * 0.15));
       col.setXYZ(i, c.r, c.g, c.b);
     }
     col.needsUpdate = true;
     this.groundPieces.forEach((pg) => { pg.attributes.color.needsUpdate = true; });
+    if (!this.pathGeo) return;
     const road = this.style === 'road';
     const pathC = new L3D.Color(road ? '#5A606A' : '#A88E6E');
     const pathEdge = new L3D.Color(road ? '#4E545D' : '#7F6A52');
@@ -3445,7 +3459,10 @@ class World3D {
   }
 
   _sea() {
-    const g = L3D.sheet(7000, 3440, 70, 34);
+    // On the open sea the sheet reaches up to the viewer.
+    const open = this.style === 'water';
+    this.seaZ = open ? -1580 : -1780;
+    const g = open ? L3D.sheet(7000, 3900, 70, 39) : L3D.sheet(7000, 3440, 70, 34);
     g.rotateX(-Math.PI / 2);
     this.seaBase = g.attributes.position.array.slice();
     this.seaGeo = g;
@@ -3453,6 +3470,7 @@ class World3D {
     this.seaMesh = new L3D.Mesh(g, this.seaMat);
     this.seaMesh.receiveShadow = true;
     this.scene.add(this.seaMesh);
+    if (open) this._nearSea();
     // Foam along the beach.
     this.foamMat = L3D.plain({ color: '#F4FAFF', transparent: true, opacity: 0.7, depthWrite: false });
     const fg = L3D.sheet(1, 1, 60, 1);
@@ -3460,6 +3478,75 @@ class World3D {
     this.foam = new L3D.Mesh(fg, this.foamMat);
     this.foam.visible = false;
     this.scene.add(this.foam);
+  }
+
+  /** Open sea: a finer sheet of water around the viewer. */
+  _nearSea() {
+    const nz = Math.round((NEAR_Z1 - NEAR_Z0) / NEAR_STEP);
+    const g = L3D.sheet(NEAR_W, NEAR_Z1 - NEAR_Z0, NEAR_W / NEAR_STEP, nz);
+    g.rotateX(-Math.PI / 2);
+    g.translate(0, 0, (NEAR_Z0 + NEAR_Z1) / 2);
+    this.nearGeo = g;
+    this.nearMesh = new L3D.Mesh(g, this.seaMat);
+    this.nearMesh.receiveShadow = true;
+    this.nearMesh.cull = false;
+    this.scene.add(this.nearMesh);
+  }
+
+  /**
+   * Waves of the open sea: [height above SEA_Y, slope in x, slope in z] at
+   * a place that does not jump with a new round. fine: 0..1, small waves.
+   */
+  _waves(x, z, fine, out) {
+    const t = this.t;
+    const wind = clamp((this.L2 || this.look).wind || 0, 0, 80);
+    const A = 1.6 + wind * 0.08;
+    const B = (1 + wind * 0.1) * fine;
+    let y = 0;
+    let dx = 0;
+    let dz = 0;
+    const add = (h, kx, kz, a) => {
+      y += Math.sin(a) * h;
+      const c = Math.cos(a) * h;
+      dx += c * kx;
+      dz += c * kz;
+    };
+    add(A * 0.6, 0.012, 0, x * 0.012 + t * 1.3);
+    add(A * 0.5, 0.004, 0.02, z * 0.02 - t * 1.7 + x * 0.004);
+    if (B > 0) {
+      add(B * 0.55, 0.031, 0.009, x * 0.031 + z * 0.009 + t * 1.9);
+      add(B * 0.32, 0.046, -0.037, x * 0.046 - z * 0.037 + t * 2.5);
+      add(B * 0.24, 0.019, 0.058, x * 0.019 + z * 0.058 + t * 2.2);
+    }
+    out[0] = y;
+    out[1] = dx;
+    out[2] = dz;
+    return out;
+  }
+
+  /** Height of the open sea at a place in the scene. */
+  waterAt(x, z) {
+    return SEA_Y + this._waves(x + this.xOff, z, 1, this.wv || (this.wv = [0, 0, 0]))[0];
+  }
+
+  _stepNearSea(cxc) {
+    const sx = Math.round(cxc / NEAR_STEP) * NEAR_STEP;
+    this.nearMesh.position.set(sx - this.xOff, SEA_Y, 0);
+    const p = this.nearGeo.attributes.position;
+    const n = this.nearGeo.attributes.normal;
+    const w = [0, 0, 0];
+    for (let i = 0; i < p.count; i += 1) {
+      const lx = p.getX(i);
+      const z = p.getZ(i);
+      // Towards its edges it calms down to the coarse water around it.
+      const fine = clamp((z - NEAR_Z0) / 160, 0, 1) * clamp((NEAR_W / 2 - Math.abs(lx)) / 200, 0, 1);
+      this._waves(lx + sx, z, fine, w);
+      p.setY(i, w[0]);
+      const l = 1 / Math.hypot(w[1], 1, w[2]);
+      n.setXYZ(i, -w[1] * l, l, -w[2] * l);
+    }
+    p.needsUpdate = true;
+    n.needsUpdate = true;
   }
 
   /**
@@ -3519,10 +3606,11 @@ class World3D {
     const n = Math.round(L / 58);
     for (let i = 0; i < n; i += 1) {
       const x = (i + hash1(i * 13) * 0.8) * (L / n);
-      const z = -150 - Math.pow(hash1(i * 17 + 2), 1.3) * 650;
+      const z = (this.route.treeZ ?? -150) - Math.pow(hash1(i * 17 + 2), 1.3) * 650;
       const s = 0.6 + hash1(i * 5 + 1) * 0.45;
       if (this.route.beach(x) > 0.05) continue;
       if (this.route.clear && this.route.clear(x, z)) continue;
+      if (this.route.land && this.heightAt(x, z) < SEA_Y + 14) continue;
       list.push({ id: i, x, z, s, y: this.heightAt(x, z) - 2, ph: hash1(i * 3) * 6.28, kind: hash1(i * 29) < 0.3 ? 1 : 0 });
     }
     this.treeList = list;
@@ -4020,17 +4108,20 @@ class World3D {
     // Sea follows the camera in steps of its grid, waves in world space.
     const stepX = 100;
     const sx = Math.round(cxc / stepX) * stepX;
-    this.seaMesh.position.set(sx - this.xOff, SEA_Y, -1780);
+    this.seaMesh.position.set(sx - this.xOff, SEA_Y, this.seaZ);
     const sp = this.seaGeo.attributes.position;
     const base = this.seaBase;
     const amp = 1.6 + wind * 0.08;
     for (let i = 0; i < sp.count; i += 1) {
       const x = base[i * 3] + sx;
-      const z = base[i * 3 + 2] - 1780;
+      const z = base[i * 3 + 2] + this.seaZ;
       sp.setY(i, Math.sin(x * 0.012 + t * 1.3) * amp * 0.6 + Math.sin(z * 0.02 - t * 1.7 + x * 0.004) * amp * 0.5);
+      // Under the fine water near the viewer the coarse one stays below.
+      if (this.nearGeo && z > NEAR_Z0 + 60 && Math.abs(x - cxc) < NEAR_W / 2 - 160) sp.setY(i, -40);
     }
     sp.needsUpdate = true;
     this.seaGeo.smoothNormals();
+    if (this.nearGeo) this._stepNearSea(cxc);
 
     // Beach foam along the waterline.
     if (this.route.beachCenter !== undefined) {
@@ -6341,6 +6432,3312 @@ class BikeScene3D {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ *  Shared parts of the scenes for running, boating, sailing, football
+ *  and grilling: poses, animals, small effects and a common base.
+ * ------------------------------------------------------------------ */
+
+/** 0..1 while x runs from a to b, with a soft start and end. */
+const ramp = (x, a, b) => ease((x - a) / (b - a));
+/** Rises from a to b, stays, and falls again from c to d. */
+const hump = (x, a, b, c, d) => ramp(x, a, b) * (1 - ramp(x, c, d));
+
+/** Moves one hand of a pose; the elbow follows. */
+function armTo(P, near, hand, side = -1) {
+  const e = ik(P.shoulder, hand, 14, 13, side);
+  if (near) { P.hand = hand; P.elbow = e; } else { P.hand2 = hand; P.elbow2 = e; }
+}
+
+/** Knee for a hip and an ankle: bends forward, or up when sitting low. */
+function kneeOf(hip, ankle, up = false) {
+  const a = ik(hip, ankle, LEG.thigh, LEG.shin, 1);
+  const b = ik(hip, ankle, LEG.thigh, LEG.shin, -1);
+  if (up) return a[1] <= b[1] ? a : b;
+  return a[0] >= b[0] ? a : b;
+}
+
+/** Relaxed standing pose. */
+const standPose3 = (lean = 0) => gaitPose(GAITS.walk, 0, 0.6, 0, lean);
+
+/** Sitting with the hip at height h above the feet. */
+function sitPose3(h, lean = 0, feet = [25, 21]) {
+  const P = standPose3();
+  P.hip = [0, -h];
+  P.shoulder = rotAround([0, -h - LEG.torso], P.hip, lean);
+  P.head = rotAround([1.4, -h - LEG.torso - 10.5], P.hip, lean * 0.7);
+  P.ankle = [feet[0], -3];
+  P.ankle2 = [feet[1], -3];
+  P.footAng = 0;
+  P.footAng2 = 0;
+  P.knee = kneeOf(P.hip, P.ankle, true);
+  P.knee2 = kneeOf(P.hip, P.ankle2, true);
+  armTo(P, true, [P.knee[0] - 3, P.knee[1] - 3]);
+  armTo(P, false, [P.knee2[0] - 3, P.knee2[1] - 3]);
+  return P;
+}
+
+/** Bends the upper body around the hip and takes the arms along. */
+const bend = (P, deg) => leanPose(P, deg);
+
+/** Joins two poses by weight; elbows and knees keep their bone lengths. */
+function blendTo(A, B, f) {
+  if (f <= 0) return A;
+  if (f >= 1) return B;
+  return mixPose(A, B, f);
+}
+
+/** Bone thin line between two world points (leash, sheet, rope). */
+function cordMesh(color, r = 0.4) {
+  return mesh(geo(`cord-${r}`, () => L3D.tube(r, r, 10, 5)), mat(color, { rough: 0.7 }));
+}
+
+/** Drinking or pouring bottle in the near hand of a person. */
+function placeInHand(o, rig, dx, dy, turn) {
+  const h = rig.arm.n.hand.position;
+  o.position.set(h.x + dx, h.y + dy, h.z);
+  o.rotation.set(0, 0, turn);
+}
+
+/** Flat paper bits that rain down after a goal or at the finish. */
+class Confetti3D {
+  constructor(scene, n = 70) {
+    this.m = new L3D.Swarm(geo('confetti', () => L3D.box(2.6, 0.3, 1.8)), L3D.lit({ color: '#FFFFFF', roughness: 0.6 }), n);
+    this.m.cull = false;
+    this.m.visible = false;
+    const cols = ['#FF5F52', '#FFC107', '#22E07A', '#3D8BFF', '#FF8FB1', '#F2F6FB'].map((c) => new L3D.Color(c));
+    this.list = Array.from({ length: n }, (_, i) => {
+      this.m.setColorAt(i, cols[i % cols.length]);
+      return { p: V3(), v: V3(), r: rnd(0, 6), s: rnd(3, 9), age: 9 };
+    });
+    this.m4 = new L3D.Mat4();
+    this.q = new L3D.Quat();
+    this.axis = V3(0.5, 0.6, 0.62).normalize();
+    scene.add(this.m);
+  }
+
+  /** A burst from a point, upwards. */
+  burst(at, spread = 60, up = 150) {
+    this.list.forEach((c) => {
+      c.age = 0;
+      c.p.copy(at).add(V3(rnd(-8, 8), rnd(-4, 8), rnd(-8, 8)));
+      c.v.set(rnd(-spread, spread), rnd(up * 0.5, up), rnd(-spread, spread));
+    });
+  }
+
+  shift(dx) { this.list.forEach((c) => { c.p.x += dx; }); }
+
+  step(dt, wind, ground) {
+    let any = false;
+    this.list.forEach((c, i) => {
+      c.age += dt;
+      const k = c.age > 4.2 ? Math.max(0, 1 - (c.age - 4.2) / 0.6) : 1;
+      if (k > 0) any = true;
+      if (c.p.y > ground + 0.5) {
+        c.v.y = Math.max(-42, c.v.y - 190 * dt);
+        c.v.x += (-wind * 1.5 - c.v.x) * Math.min(1, dt * 1.6);
+        c.v.z *= Math.exp(-dt * 1.6);
+        c.p.addScaledVector(c.v, dt);
+        c.r += c.s * dt;
+      }
+      this.q.setFromAxisAngle(this.axis, c.r);
+      this.m4.compose(c.p, this.q, V3(k, k, k));
+      this.m.setMatrixAt(i, this.m4);
+    });
+    this.m.visible = any;
+    if (any) this.m.matrices.needsUpdate = true;
+  }
+}
+
+/** A friendly dog, white with brown patches. Faces +x, paws on y = 0. */
+class Dog3D {
+  constructor() {
+    this.root = new L3D.Node();
+    this.rig = new L3D.Node();
+    this.rig.position.y = 21;
+    this.root.add(this.rig);
+    const W = mat('#EFE6D8', { rough: 0.9 });
+    const B = mat('#8A5A34', { rough: 0.9 });
+    const D = mat('#1B1A1C', { rough: 0.35 });
+    const put = (parent, m, x, y, z) => { m.position.set(x, y, z); parent.add(m); return m; };
+    const ball = (m, a, b, c) => blob('#FFFFFF', a, b, c, { material: m });
+    put(this.rig, ball(W, 15, 7.2, 6.6), 0, 0, 0);
+    put(this.rig, ball(W, 8, 8, 7), 9, 0.6, 0);
+    put(this.rig, ball(B, 9, 5.6, 6.9), -5, 2.2, 0);
+    const neck = mesh(capGeo(4, 8), W);
+    boneTo(neck, V3(12, 3, 0), V3(17, 11, 0), 8);
+    this.rig.add(neck);
+    const collar = mesh(geo('collar', () => L3D.ring(4.4, 0.9, 6, 16)), mat('#FF5F52', { rough: 0.5 }));
+    collar.position.set(15.4, 8, 0);
+    collar.quaternion.setFromUnitVectors(V3(0, 0, 1), V3(0.55, 0.83, 0).normalize());
+    this.rig.add(collar);
+    this.collar = collar;
+    this.head = new L3D.Node();
+    this.head.position.set(18.5, 14, 0);
+    this.rig.add(this.head);
+    put(this.head, ball(W, 6.6, 6.2, 6), 0, 0, 0);
+    put(this.head, ball(B, 5, 5, 3.4), -0.4, 1.4, 3);
+    put(this.head, ball(W, 5, 3, 3.2), 6.4, -1.8, 0);
+    put(this.head, ball(D, 1.4, 1.2, 1.5), 11, -0.6, 0);
+    [1, -1].forEach((sd) => { put(this.head, ball(D, 0.9, 1.1, 0.8), 4.8, 1.8, sd * 3.2); });
+    this.ears = [1, -1].map((sd) => {
+      const e = new L3D.Node();
+      e.position.set(-1.6, 4.4, sd * 4.6);
+      put(e, ball(B, 2.4, 5, 1.2), -0.6, -3.6, sd * 0.8);
+      this.head.add(e);
+      return { e, sd };
+    });
+    this.tongue = put(this.head, blob('#E2577A', 2.6, 0.5, 1.4, { shadow: false }), 8, -4.4, 0);
+    this.tongue.rotation.z = -0.5;
+    this.tail = new L3D.Node();
+    this.tail.position.set(-14, 3, 0);
+    const tl = mesh(capGeo(1.4, 11), B);
+    tl.position.set(-3.4, 5, 0);
+    tl.rotation.z = 0.6;
+    this.tail.add(tl);
+    this.rig.add(this.tail);
+    this.legs = [[10, 1], [10, -1], [-10, 1], [-10, -1]].map(([x, sd]) => {
+      const g = new L3D.Node();
+      g.position.set(x, -3, sd * 4);
+      const l = mesh(capGeo(2, 13), W);
+      l.position.y = -8;
+      g.add(l);
+      put(g, ball(W, 3, 1.8, 2.3), 1.2, -16.2, 0);
+      this.rig.add(g);
+      return { g, x, sd };
+    });
+    this.ph = 0;
+  }
+
+  /**
+   * o: v ground speed, sit, lie, wag, air (0..1 legs stretched in a leap),
+   *    shake (0..1), pant, look (head angle, positive up), headYaw
+   */
+  pose(dt, t, o) {
+    const run = clamp((o.v || 0) / 90, 0, 1);
+    this.ph += ((o.v || 0) * dt) / 62;
+    const sit = o.sit || 0;
+    const lie = o.lie || 0;
+    const air = o.air || 0;
+    const a = this.ph * Math.PI * 2;
+    const tilt = sit * 0.62 + Math.sin(a) * 0.09 * run * (1 - air);
+    this.rig.rotation.set((o.shake || 0) * Math.sin(t * 38) * 0.45, 0, tilt);
+    this.rig.position.y = 21 - sit * 5 - lie * 13 + Math.abs(Math.sin(a)) * 3 * run * (1 - air);
+    this.legs.forEach(({ g, x, sd }) => {
+      const front = x > 0;
+      let r = Math.sin(a + (front ? 0 : 2.4) + sd * 0.35) * 0.75 * run;
+      r = lerp(r, front ? 1.15 : -1.15, air);
+      r = lerp(r, front ? -tilt : 0.75, sit);
+      r = lerp(r, front ? 1.45 : 1.35, lie);
+      g.rotation.z = r;
+    });
+    const wag = Math.sin(t * (10 + 6 * (o.wag || 0))) * (0.2 + 0.6 * (o.wag || 0));
+    this.tail.rotation.set(wag, 0, 0.1 - sit * 0.5);
+    this.head.rotation.set((o.shake || 0) * Math.sin(t * 38 + 1) * 0.7, (o.headYaw || 0) * RAD, (o.look || 0) * RAD - tilt * 0.8);
+    this.ears.forEach(({ e, sd }) => {
+      e.rotation.x = -sd * (0.15 + (o.shake || 0) * 0.9 + run * 0.25 * Math.abs(Math.sin(a)) + (o.ears || 0));
+    });
+    const pant = o.pant || 0;
+    this.tongue.visible = pant > 0;
+    this.tongue.position.y = -4.4 - Math.abs(Math.sin(t * 13)) * 0.6 * pant;
+  }
+
+  collarAt() { return this.collar.getWorldPosition(V3()); }
+}
+
+/** Seagull. Faces +x. */
+class Gull3D {
+  constructor() {
+    this.root = new L3D.Node();
+    const W = mat('#F4F7FA', { rough: 0.8 });
+    const G = mat('#9AA7B5', { rough: 0.8 });
+    const O = mat('#FFB020', { rough: 0.5 });
+    const put = (m, x, y, z) => { m.position.set(x, y, z); this.root.add(m); return m; };
+    put(blob('#FFFFFF', 7.5, 3.8, 3.8, { material: W }), 0, 0, 0);
+    put(blob('#FFFFFF', 3, 3, 2.8, { material: W }), 6.4, 3.4, 0);
+    const beak = put(mesh(geo('gull-beak', () => { const c = L3D.cone(0.9, 4, 6); c.rotateZ(-Math.PI / 2); return c; }), O, false), 10.6, 3, 0);
+    beak.rotation.z = -0.15;
+    put(blob('#FFFFFF', 4, 0.7, 2.4, { material: W }), -8, 0.8, 0);
+    [1, -1].forEach((sd) => put(blob('#11161D', 0.55, 0.6, 0.5, { shadow: false }), 8, 4.2, sd * 2));
+    this.wings = [1, -1].map((sd) => {
+      const w = new L3D.Node();
+      w.position.set(0, 1.6, sd * 2.4);
+      const a = blob('#FFFFFF', 4.2, 0.7, 7, { material: G });
+      a.position.z = sd * 6;
+      const tip = new L3D.Node();
+      tip.position.z = sd * 11.5;
+      const b = blob('#FFFFFF', 3, 0.5, 7, { material: W });
+      b.position.set(-1, 0, sd * 5);
+      tip.add(b);
+      w.add(a);
+      w.add(tip);
+      this.root.add(w);
+      return { w, tip, sd };
+    });
+    this.legs = new L3D.Node();
+    [1, -1].forEach((sd) => {
+      const l = mesh(geo('gull-leg', () => L3D.tube(0.35, 0.35, 5, 5)), O, false);
+      l.position.set(0, -5.4, sd * 1.4);
+      this.legs.add(l);
+    });
+    this.root.add(this.legs);
+  }
+
+  pose(t, fly) {
+    const f = Math.sin(t * 8) * (0.55 + 0.45 * Math.sin(t * 0.9));
+    this.wings.forEach(({ w, tip, sd }) => {
+      w.rotation.x = fly ? -sd * f * 0.6 : sd * 0.5;
+      w.rotation.y = fly ? 0 : sd * 1.25;
+      tip.rotation.x = fly ? -sd * Math.sin(t * 8 - 0.8) * 0.5 : 0;
+    });
+    this.legs.visible = !fly;
+  }
+}
+
+/** Dolphin, about two metres long. Faces +x. */
+class Dolphin3D {
+  constructor() {
+    this.root = new L3D.Node();
+    const G = mat('#5F7F9C', { rough: 0.3 });
+    const L = mat('#D5E0EA', { rough: 0.35 });
+    const body = mesh(geo('dolphin', () => {
+      const g = L3D.lathe([[0, -46], [2, -44], [4.4, -34], [8.6, -18], [11.4, 0], [11.4, 14], [9.4, 26], [6.6, 33], [3.2, 37], [2.4, 44], [0, 46]], 20);
+      g.rotateZ(-Math.PI / 2);
+      // A slight bow along the back, as in a leap.
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i += 1) p.setY(i, p.getY(i) - (p.getX(i) ** 2) * 0.006);
+      g.smoothNormals();
+      return g;
+    }), G);
+    this.root.add(body);
+    const belly = blob('#FFFFFF', 27, 7, 8.4, { material: L });
+    belly.position.set(5, -5.4, 0);
+    this.root.add(belly);
+    const fin = (pts, x, y, z, rx) => {
+      const o = new L3D.Outline(6);
+      o.moveTo(pts[0][0], pts[0][1]);
+      pts.slice(1).forEach((p) => (p.length === 4 ? o.quadraticCurveTo(...p) : o.lineTo(...p)));
+      const m = mesh(L3D.extrude(o, 1, 0.5, 2), G);
+      m.position.set(x, y, z);
+      m.rotation.x = rx;
+      this.root.add(m);
+    };
+    fin([[8, 0], [2, 11, -8, 14], [-3, 6, -6, 0]], 0, 9, -0.5, 0);
+    fin([[6, 0], [2, 9, -8, 15], [-4, 6, -5, 0]], 16, -4, 6, 2.2);
+    fin([[6, 0], [2, 9, -8, 15], [-4, 6, -5, 0]], 16, -4, -6, -2.2);
+    fin([[8, 0], [0, 9, -8, 16], [-5, 7, -4, 0]], -44, -12, 0, Math.PI / 2);
+    fin([[8, 0], [0, 9, -8, 16], [-5, 7, -4, 0]], -44, -12, 0, -Math.PI / 2);
+    [1, -1].forEach((sd) => {
+      const e = blob('#11161D', 0.9, 1, 0.7, { shadow: false });
+      e.position.set(30, -3, sd * 7);
+      this.root.add(e);
+    });
+  }
+}
+
+/** Penguin on an ice floe. The penguin faces +x; floe top at y = 0. */
+class Penguin3D {
+  constructor() {
+    this.root = new L3D.Node();
+    const ice = mesh(geo('floe', () => {
+      const g = L3D.tube(1, 0.86, 1, 9);
+      g.scale(44, 12, 30);
+      return g;
+    }), mat('#DFF1FB', { rough: 0.35, flat: true }));
+    ice.position.y = -6;
+    this.root.add(ice);
+    const b = new L3D.Node();
+    this.body = b;
+    b.position.set(0, 0, 4);
+    this.root.add(b);
+    const D = mat('#1C2430', { rough: 0.6 });
+    const W = mat('#F4F7FA', { rough: 0.7 });
+    const O = mat('#FF9A1F', { rough: 0.5 });
+    const put = (m, x, y, z) => { m.position.set(x, y, z); b.add(m); return m; };
+    put(blob('#FFFFFF', 11, 17, 12, { material: D }), 0, 18, 0);
+    put(blob('#FFFFFF', 8.6, 14, 9.6, { material: W }), 3.6, 16.4, 0);
+    put(blob('#FFFFFF', 7.6, 7.4, 7.4, { material: D }), 1, 38, 0);
+    [1, -1].forEach((sd) => {
+      put(blob('#FFFFFF', 2.2, 2.8, 2.4, { material: W, shadow: false }), 6.4, 39, sd * 3);
+      put(blob('#11161D', 0.8, 1.1, 0.8, { shadow: false }), 8.3, 39.4, sd * 3);
+      put(blob('#FFFFFF', 5.4, 1.4, 4, { material: O }), 4, 1.4, sd * 5);
+    });
+    put(mesh(geo('peng-beak', () => { const c = L3D.cone(1.9, 6, 8); c.rotateZ(-Math.PI / 2); return c; }), O, false), 10.6, 36.6, 0);
+    const scarf = put(mesh(geo('scarf', () => { const c = L3D.ring(6.6, 1.9, 8, 20); c.rotateX(Math.PI / 2); return c; }), mat('#FF5F52', { rough: 0.9 })), 0.8, 31.5, 0);
+    scarf.rotation.z = 0.05;
+    this.arms = [1, -1].map((sd) => {
+      const a = new L3D.Node();
+      a.position.set(0, 27, sd * 11);
+      const m = blob('#FFFFFF', 4, 9, 1.6, { material: D });
+      m.position.y = -8;
+      a.add(m);
+      b.add(a);
+      return { a, sd };
+    });
+  }
+
+  /** wave: 0..1 greets with one wing. */
+  pose(t, wave) {
+    this.body.rotation.x = Math.sin(t * 3.4) * 0.07;
+    this.arms.forEach(({ a, sd }) => {
+      a.rotation.x = -sd * (0.25 + (sd > 0 ? wave * (2.1 + Math.sin(t * 9) * 0.35) : Math.sin(t * 3.4) * 0.12));
+    });
+  }
+}
+
+/** Snowman, about as tall as a person. Faces +x. */
+function snowman3D() {
+  const g = new L3D.Node();
+  const S = mat('#F3F8FC', { rough: 0.85 });
+  const C = mat('#20242B', { rough: 0.7 });
+  const put = (m, x, y, z) => { m.position.set(x, y, z); g.add(m); return m; };
+  put(blob('#FFFFFF', 23, 21, 23, { material: S }), 0, 18, 0);
+  put(blob('#FFFFFF', 17, 16, 17, { material: S }), 0, 46, 0);
+  put(blob('#FFFFFF', 12, 12, 12, { material: S }), 0, 69, 0);
+  [40, 47, 54].forEach((y, i) => put(blob('#000000', 1.7, 1.7, 1.7, { material: C }), [16, 17, 15][i], y, 0));
+  [1, -1].forEach((sd) => put(blob('#000000', 1.5, 1.7, 1.5, { material: C }), 10.6, 72.5, sd * 4));
+  put(mesh(geo('carrot', () => { const c = L3D.cone(2.2, 15, 9); c.rotateZ(-Math.PI / 2); return c; }), mat('#FF7A1A', { rough: 0.7 })), 18, 69, 0);
+  put(mesh(geo('hat-brim', () => L3D.tube(14, 14, 1.8, 24)), C), 0, 79.5, 0);
+  put(mesh(geo('hat-top', () => L3D.tube(9.6, 9, 14, 24)), C), 0, 87, 0);
+  [1, -1].forEach((sd) => {
+    const arm = mesh(tubeGeo(V3(0, 50, sd * 14), V3(4, 66, sd * 42), 1.3, 6, 0.8), mat('#6B4A33', { rough: 0.95 }));
+    g.add(arm);
+    // Goalkeeper gloves.
+    put(blob('#22E07A', 5, 6, 3, { rough: 0.6 }), 4, 69, sd * 44);
+  });
+  return g;
+}
+
+/** Bucket, opening up, handle on top. Origin at the handle. */
+function bucket3D() {
+  const g = new L3D.Node();
+  const b = mesh(geo('bucket', () => {
+    const c = L3D.tube(6.4, 4.8, 11, 18, true);
+    c.translate(0, -11, 0);
+    return c;
+  }), mat('#3D8BFF', { rough: 0.45, side: L3D.DOUBLE }));
+  const bot = mesh(geo('bucket-b', () => { const c = L3D.disc(4.9, 18); c.rotateX(-Math.PI / 2); return c; }), mat('#2A62B8', { side: L3D.DOUBLE }));
+  bot.position.y = -16;
+  const h = mesh(geo('bucket-h', () => L3D.ring(6.2, 0.45, 5, 14, Math.PI)), mat('#C3D0E0', { rough: 0.3, metal: 0.5 }));
+  h.position.y = -5.6;
+  g.add(b);
+  g.add(bot);
+  g.add(h);
+  return g;
+}
+
+/** White cap with a dark peak. Child of a head. */
+function captainCap3D(R) {
+  const g = new L3D.Node();
+  const top = blob('#F4F7FA', R * 1.12, 3.4, R * 1.08, { rough: 0.7 });
+  top.position.set(-0.6, R * 0.84, 0);
+  const band = mesh(geo('cap-band', () => L3D.tube(R * 0.93, R * 0.99, 3.4, 26)), mat('#1B2A44', { rough: 0.6 }));
+  band.position.set(-0.4, R * 0.6, 0);
+  const peak = blob('#11161D', 5, 0.7, 6.4, { rough: 0.25 });
+  peak.position.set(R * 0.98, R * 0.42, 0);
+  peak.rotation.z = -0.3;
+  const badge = blob('#FFC107', 0.7, 1.4, 1.4, { rough: 0.3, metal: 0.4 });
+  badge.position.set(R * 0.93, R * 0.72, 0);
+  [top, band, peak, badge].forEach((m) => g.add(m));
+  return g;
+}
+
+/**
+ * Common part of the scenes: weather, tempo, clock of the comedy, breath,
+ * sweat and wet clothes. A scene gives frame() and update(dt).
+ */
+class Stage3D {
+  constructor(canvas, route, cam) {
+    this.route = route;
+    this.cam = cam;
+    this.world = new World3D(canvas, route);
+    this.drops = new Drops3D(this.world.scene, 110);
+    this.world.onWrap.push((dx) => this.drops.shift(dx));
+    this.look = { cloud: 0.3, rain: 0, snow: false, wind: 6, hot: 0, cold: 0 };
+    this.mood = {};
+    this.pace = 0;
+    this.paceTarget = 0;
+    this.t = 0;
+    this.gag = null;
+    this.gagT = 0;
+    this.wet = 0;
+    this.lang = 'en';
+  }
+
+  add(o) { this.world.scene.add(o); return o; }
+
+  /** An object fixed in the world, also one round of the route away. */
+  periodic(obj, x, z, y) {
+    const L = this.route.length;
+    return [0, -L, L].map((o, i) => {
+      const m = i ? obj.clone() : obj;
+      m.position.set(x + o, y ?? this.world.heightAt(x, z), z);
+      this.add(m);
+      return m;
+    });
+  }
+
+  setLook(look, pace, mood) {
+    this.look = look;
+    this.paceTarget = pace;
+    this.world.setLook(look, mood || {});
+    // What the people act out: snow is a matter of cold, and a storm on a
+    // cool day is above all a storm.
+    const m = { ...(mood || {}) };
+    if (look.snow && m.cold >= 1) m.rain = 0;
+    if (m.wind >= 1 && m.cold >= 1 && (look.cold || 0) < 0.3) m.cold = 0.5;
+    this.mood = m;
+  }
+
+  /** Single still frame at the final pace, for reduced motion. */
+  still() {
+    this.pace = this.paceTarget;
+    this.step(0.016);
+  }
+
+  step(dt) {
+    this.t += dt;
+    this.pace += (this.paceTarget - this.pace) * Math.min(1, dt * 1.5);
+    this.update(dt);
+    this.world.step(dt, this.frame(), this.cam);
+    this.drops.step(dt);
+    this.world.render();
+  }
+
+  resize(w, h) { this.world.resize(w, h); }
+
+  redraw() { this.world.render(); }
+
+  dispose() { this.world.dispose(); }
+
+  /** Which comedy plays and for how long, while the weather says no. */
+  gagClock(dt, standing) {
+    const now = standing ? moodReason(this.mood) || (this.mood.calm >= 1 ? 'calm' : null) : null;
+    const len = now && this.GAG[now];
+    if (!len) { this.gag = null; this.gagT = 0; return; }
+    if (this.gag !== now) { this.gag = now; this.gagT = 0; } else this.gagT = (this.gagT + dt) % len;
+  }
+
+  /** Speed that brakes and starts gently. */
+  drive(target, dt, up = 60, down = 110) {
+    this.vel = (this.vel || 0) + clamp(target - (this.vel || 0), -down * dt, up * dt);
+    return this.vel;
+  }
+
+  /** Reaction of a standing person to the weather, mixed in by weight. */
+  react(P, X, reason, w, o = {}) {
+    if (!reason || w <= 0.001) return P;
+    const { t } = this;
+    const s = o.seed || 0;
+    let R = clonePose(P);
+    const Z = { handZ: 3, hand2Z: -3 };
+    if (reason === 'cold') {
+      const tr = tremor(t, s) * 0.5;
+      R.shoulder = [R.shoulder[0] + 1 + tr, R.shoulder[1] - 0.6];
+      R.head = [R.head[0] + 1 + tr * 0.6, R.head[1] + 1.6];
+      R.headTilt = 9;
+      const rub = Math.sin(t * 6 + s) * 2.4;
+      armTo(R, true, [R.shoulder[0] + 8.5, R.shoulder[1] + 10 + rub], -1);
+      armTo(R, false, [R.shoulder[0] + 10, R.shoulder[1] + 8 - rub], -1);
+      Z.handZ = -5;
+      Z.hand2Z = 5;
+    } else {
+      R = reactionPose(R, reason, t + s, { arm: [14, 13] });
+      if (reason === 'rain') { Z.handZ = 5; Z.hand2Z = -5; }
+      if (reason === 'wind') Z.hand2Z = -SHO_W - 3;
+      if (reason === 'hot') Z.hand2Z = -SHO_W - 1;
+    }
+    if (o.step) {
+      // Steps from foot to foot to keep warm.
+      ['', '2'].forEach((k, i) => {
+        const up = Math.max(0, Math.sin(t * o.step + s + i * Math.PI)) * 5;
+        R[`ankle${k}`] = [R[`ankle${k}`][0] + up * 0.3, R[`ankle${k}`][1] - up];
+        R[`knee${k}`] = kneeOf(R.hip, R[`ankle${k}`]);
+        R[`footAng${k}`] = up * 3;
+      });
+    }
+    X.handZ = lerp(X.handZ ?? SHO_W + 0.6, Z.handZ, w);
+    X.hand2Z = lerp(X.hand2Z ?? -SHO_W - 0.6, Z.hand2Z, w);
+    return blendTo(P, R, w);
+  }
+
+  face(rig, m, eyes) {
+    rig.setMouth(m);
+    if (m === 'frown') rig.setBrows(-0.3, 0.35);
+    else if (m === 'open') rig.setBrows(0.9, 0);
+    else if (m === 'laugh') rig.setBrows(0.5, -0.1);
+    else rig.setBrows(0, 0);
+    rig.setEyes(eyes ?? (m === 'laugh' ? 0.4 : (this.t + rig.headR) % 3.7 < 0.12 ? 0.1 : 1));
+  }
+
+  /** Breath, sweat, red cheeks and wet clothes for the given people. */
+  bodies(dt, rigs, soaked = 0) {
+    const m = this.mood;
+    const { t } = this;
+    const cold = Math.max(this.look.cold || 0, m.cold || 0);
+    const hot = m.hot || 0;
+    this.wet = lerp(this.wet, soaked, Math.min(1, dt * (soaked ? 4 : 0.3)));
+    this.breathT = (this.breathT || 0) - dt;
+    this.sweatT = (this.sweatT ?? 0.6) - dt;
+    const puffNow = this.breathT <= 0;
+    if (puffNow) this.breathT = 0.12;
+    rigs.forEach((rig, i) => {
+      rig.setBlush(Math.max(cold, hot * 0.8));
+      if (!rig.root.visible) return;
+      if (cold > 0.05 && puffNow && ((t + i * 1.3) % 3.2) / 3.2 < 0.3) {
+        const at = rig.head.localToWorld(V3(10.5, -3.4, 0));
+        const dir = rig.head.localToWorld(V3(30, -4, 0)).sub(at).normalize();
+        this.world.puff(at, dir.multiplyScalar(24), 0.9, 1.9, cold * 0.55);
+      }
+    });
+    if (hot > 0 && this.sweatT <= 0) {
+      const at = rigs[Math.floor(Math.random() * rigs.length)].head.localToWorld(V3(6.5, 3, rnd(-5, 5)));
+      this.drops.emit(at, V3(0, -4, 0), 1.2, 0.7, at.y - 34);
+      this.sweatT = (hot >= 1 ? 0.9 : 2.8) * rnd(0.7, 1.3);
+    }
+    rigs[0].setWet(this.wet);
+    if (this.wet > 0.25 && Math.random() < dt * 9 * this.wet) {
+      const p = rigs[0].torso.getWorldPosition(V3()).add(V3(rnd(-6, 8), rnd(4, 20), rnd(-8, 8)));
+      this.drops.emit(p, V3(0, 0, 0), 0.8, 0.8, p.y - 45);
+    }
+  }
+
+  /** Many drops at once. */
+  splash(at, n, side = 60, up = 120, size = 1.3, ground = at.y - 4, life = 0.8) {
+    for (let i = 0; i < n; i += 1) {
+      this.drops.emit(at.clone().add(V3(rnd(-4, 4), 0, rnd(-4, 4))), V3(rnd(-side, side), rnd(up * 0.4, up), rnd(-side, side)), life, size * rnd(0.7, 1.3), ground);
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Running in 3D: a runner and his dog, about 40 seconds at full pace:
+ *  over a hill, a leap over a fallen trunk, a break to stretch and drink,
+ *  a sprint through the finishing tape with confetti.
+ *  When the weather says no:
+ *    storm  the dog flies on its leash like a kite
+ *    rain   the dog shakes itself dry, right next to him
+ *    cold   jogging on the spot, his nose starts to glow
+ *    heat   hands on the knees, then the bottle over the head
+ * ------------------------------------------------------------------ */
+class RunScene3D extends Stage3D {
+  constructor(canvas) {
+    const PLAN = [
+      { len: 520, v: 1 },
+      { len: 480, v: 0.85, rise: 46 },
+      { len: 640, v: 1 },
+      { len: 480, v: 1.2, rise: -46 },
+      { len: 420, v: 1 },
+      { len: 0, stop: true, v: 1 },
+      { len: 460, v: 1 },
+      { len: 520, v: 1.5 },
+      { len: 520, v: 0.95 },
+    ];
+    let s = 0;
+    let e = 0;
+    const segs = PLAN.map((g) => {
+      const o = { ...g, s0: s, e0: e, s1: s + g.len };
+      s += g.len;
+      e += g.rise || 0;
+      return o;
+    });
+    const L = s;
+    const segAt = (x) => { const q = wrap(x, 0, L); return segs.find((g) => q >= g.s0 && q < g.s1) || segs[segs.length - 1]; };
+    super(canvas, {
+      length: L,
+      height: (x) => { const g = segAt(x); return g.e0 + (g.rise || 0) * ease((wrap(x, 0, L) - g.s0) / (g.len || 1)); },
+      beach: () => 0,
+      clear: (x, z) => Math.abs(x - 1320) < 30 && z > -70 && z < 60,
+    }, V3(70, 32, 325));
+    this.L = L;
+    this.segAt = segAt;
+    this.speed = 122;
+    this.GAG = { wind: 12, rain: 11, cold: 10, hot: 12 };
+    this.LOG = 1320;
+    this.STOP = segs.find((g) => g.stop).s0;
+    this.FIN = segs[7].s1;
+    this.STOP_T = 9.4;
+    this.s = 60;
+    this.vel = 0;
+    this.stopT = -1;
+    this.stopDone = false;
+    this.ph = 0;
+    this.off = 0;
+
+    this.man = new Person3D({ kind: 'man', hairStyle: 'short', shirt: '#FF7A1A', sleeves: 'short', pants: '#1B2230', legs: 'skin', shoes: '#E8EDF4', hair: '#3A2A20', brow: '#3A2A20' });
+    this.add(this.man.root);
+    const band = mesh(geo('headband', () => L3D.tube(7.75, 8.35, 2.3, 28, true)), mat('#22E07A', { rough: 0.8, side: L3D.DOUBLE }), false);
+    band.position.set(-0.4, 5.6, 0);
+    band.scale.set(1, 1, 0.96);
+    this.man.head.add(band);
+    this.bottle = Bicycle3D.bottle();
+    this.bottle.visible = false;
+    this.man.body.add(this.bottle);
+    this.dog = new Dog3D();
+    this.add(this.dog.root);
+    this.leash = this.add(cordMesh('#2A3445', 0.45));
+    this.sweat = this.add(PROPS.puddle());
+    this.sweat.visible = false;
+    this.confetti = new Confetti3D(this.world.scene);
+    this.world.onWrap.push((dx) => { this.confetti.shift(dx); });
+
+    // Fallen trunk across the path.
+    const trunk = new L3D.Node();
+    const bark = mesh(geo('log', () => { const g = L3D.tube(7.4, 8.2, 74, 16); g.rotateX(Math.PI / 2); return g; }), mat('#6B4A33', { rough: 0.95 }));
+    bark.position.y = 7;
+    trunk.add(bark);
+    [37.2, -37.2].forEach((z) => {
+      const cut = mesh(geo('log-cut', () => L3D.disc(6.4, 16)), mat('#D9B98A', { rough: 0.9, side: L3D.DOUBLE }), false);
+      cut.position.set(0, 7, z);
+      trunk.add(cut);
+    });
+    const twig = mesh(tubeGeo(V3(0, 12, -14), V3(-9, 27, -20), 1.6, 6, 0.8), mat('#6B4A33', { rough: 0.95 }));
+    trunk.add(twig);
+    const sprig = blob('#5F9A3E', 4.6, 3, 4, { rough: 0.9 });
+    sprig.position.set(-10, 28, -21);
+    trunk.add(sprig);
+    this.periodic(trunk, this.LOG, -8);
+
+    // Finishing arch and tape.
+    const arch = new L3D.Node();
+    const pole = mat('#F2F6FB', { rough: 0.4 });
+    [-46, 30].forEach((z) => {
+      const p = mesh(geo('arch-pole', () => L3D.tube(2.2, 2.6, 132, 12)), pole);
+      p.position.set(0, 66, z);
+      arch.add(p);
+    });
+    const banner = mesh(geo('arch-banner', () => L3D.box(4, 26, 84)), mat('#FF5F52', { rough: 0.6 }));
+    banner.position.set(0, 124, -8);
+    arch.add(banner);
+    const chk = [];
+    for (let i = 0; i < 14; i += 1) for (let j = 0; j < 2; j += 1) if ((i + j) % 2) chk.push(L3D.box(4.6, 4, 6).translate(0, 116 + j * 4, -47 + i * 6));
+    arch.add(mesh(mergeGeos(chk), mat('#11161D', { rough: 0.6 }), false));
+    this.periodic(arch, this.FIN, -0);
+    this.tape = this.add(mesh(geo('tape', () => L3D.box(0.5, 5, 72)), mat('#FFC107', { rough: 0.5 })));
+    this.tapeEnds = [1, -1].map((sd) => {
+      const c = new Cloth3D(10, 1, '#FFC107');
+      this.man.torso.add(c.m);
+      c.m.visible = false;
+      return { c, sd };
+    });
+  }
+
+  plan(dt) {
+    if (this.stopT >= 0) {
+      this.stopT += dt;
+      this.vel = 0;
+      if (this.stopT >= this.STOP_T || this.pace < 0.02) { this.stopT = -1; this.stopDone = true; }
+      return;
+    }
+    let vt = this.segAt(this.s).v * this.speed * this.pace;
+    if (!this.stopDone && this.pace > 0.02) {
+      const d = this.STOP - this.s;
+      if (d >= 0 && d < 160) {
+        vt = Math.min(vt, Math.sqrt(2 * 60 * d) + 1);
+        if (d <= Math.max(0.6, this.vel * dt)) { this.s = this.STOP; this.stopT = 0; this.vel = 0; return; }
+      }
+    }
+    this.drive(vt, dt, 70, 130);
+    const before = this.s;
+    this.s += this.vel * dt;
+    if (before < this.FIN && this.s >= this.FIN) {
+      this.finT = 0;
+      this.confetti.burst(V3(this.FIN + 30, this.route.height(this.FIN) + 90, -8), 90, 130);
+    }
+    if (this.s >= this.L) { this.s -= this.L; this.stopDone = false; }
+  }
+
+  /** Height of a leap over the trunk, d before (-) or behind it. */
+  static leap(d, half, h) { return Math.abs(d) < half ? h * (1 - (d / half) ** 2) : 0; }
+
+  update(dt) {
+    const { t } = this;
+    this.plan(dt);
+    this.gagClock(dt, this.vel < 6 && this.stopT < 0);
+    const { gag } = this;
+    const gt = this.gagT;
+    const st = this.stopT;
+    const X = {};
+    let v = this.vel;
+    let mouth = v > this.speed * 1.3 ? 'open' : 'smile';
+    let soaked = 0;
+    let lean = 0;
+    let bottle = null;
+    let leash = v > 5 || st >= 0 || !!gag;
+    const D = { v, wag: 0.3, pant: 1, look: 0 };
+    let dogAt = [30, 0, -30];
+    let dogTurn = 0;
+    let dogRoll = 0;
+    this.finT = (this.finT ?? 9) + dt;
+
+    // Running, uphill with more lean.
+    const slope = Math.atan2(this.route.height(this.s + 20) - this.route.height(this.s - 20), 40);
+    lean = slope * 26;
+    const amp = clamp(0.62 + v / 230, 0.62, 1.12);
+    let jog = v;
+    let jw = clamp(v / 30, 0, 1);
+    let jamp = amp;
+    if (gag === 'cold') { jog = 95; jw = 0.62; jamp = 0.66; }
+    if (gag === 'wind') { jog = 60 * hump(gt, 1.4, 2.4, 10, 11); jw = 0.75 * hump(gt, 1.4, 2.4, 10, 11); jamp = 0.7; }
+    this.ph += (jog * dt) / strideOf(GAITS.run, jamp);
+    let P = gaitPose(GAITS.run, this.ph, jamp, jw, lean);
+
+    // Leap over the trunk.
+    const d = this.s - this.LOG;
+    const lift = RunScene3D.leap(d, 58, 27) * clamp(v / 60, 0, 1);
+    const la = clamp(lift / 16, 0, 1);
+    if (la > 0) {
+      const J = clonePose(P);
+      const f = clamp((d + 58) / 116, 0, 1);
+      J.hip = [0, -STAND_HIP];
+      J.shoulder = [9, -STAND_HIP - 22.5];
+      J.head = [14, -STAND_HIP - 32];
+      J.ankle = [lerp(20, 27, Math.sin(f * Math.PI)), -STAND_HIP + lerp(26, 34, f)];
+      J.ankle2 = [lerp(-27, -14, f), -STAND_HIP + lerp(24, 20, f)];
+      J.knee = kneeOf(J.hip, J.ankle, true);
+      J.knee2 = kneeOf(J.hip, J.ankle2);
+      J.footAng = -16;
+      J.footAng2 = 62;
+      armTo(J, true, [-8, -STAND_HIP - 12], 1);
+      armTo(J, false, [27, -STAND_HIP - 24], -1);
+      P = blendTo(P, J, la);
+      mouth = 'open';
+    }
+
+    // Through the tape: arms up.
+    const win = hump(this.finT, 0, 0.35, 2.6, 3.3);
+    if (win > 0) {
+      const b = Math.sin(t * 9) * 2;
+      const H = P.head;
+      const c = clonePose(P);
+      armTo(c, true, [H[0] - 1, H[1] - 17 + b], -1);
+      armTo(c, false, [H[0] + 1, H[1] - 17 - b], -1);
+      P = blendTo(P, c, win);
+      X.handZ = lerp(SHO_W, 17, win);
+      X.hand2Z = lerp(-SHO_W, -17, win);
+      mouth = 'laugh';
+    }
+
+    // Break: stretch the thigh, touch the toes, drink.
+    if (st >= 0) {
+      leash = true;
+      const a = hump(st, 0.6, 1.3, 3.2, 3.8);
+      const b = hump(st, 3.6, 4.4, 5.6, 6.3);
+      const c = hump(st, 6.2, 6.9, 8.5, 9.1);
+      if (a > 0) {
+        const A = standPose3(-1);
+        const w = Math.sin(t * 5) * 1.2;
+        A.ankle = [-13, -30];
+        A.knee = kneeOf(A.hip, A.ankle);
+        A.footAng = 118;
+        armTo(A, true, [-14, -36], 1);
+        armTo(A, false, [A.shoulder[0] + 20 + w, A.shoulder[1] + 4 + w], -1);
+        A.shoulder = [A.shoulder[0] + w * 0.5, A.shoulder[1]];
+        P = blendTo(P, A, a);
+        X.hand2Z = lerp(-SHO_W, -20, a);
+        X.handZ = lerp(SHO_W, HIP_W + 1, a);
+      }
+      if (b > 0) {
+        const B = standPose3();
+        const bob = Math.sin(t * 5) * 4;
+        bend(B, 102 + bob);
+        B.headTilt = 70;
+        armTo(B, true, [B.shoulder[0] - 5, Math.min(-6, B.shoulder[1] + 23)], 1);
+        armTo(B, false, [B.shoulder[0] - 3, Math.min(-6, B.shoulder[1] + 22)], 1);
+        P = blendTo(P, B, b);
+        mouth = 'frown';
+      }
+      if (c > 0) {
+        const C = standPose3(-4);
+        C.headTilt = -24;
+        armTo(C, true, [C.head[0] + 13, C.head[1] + 1], -1);
+        P = blendTo(P, C, c);
+        X.handZ = lerp(SHO_W, 2.5, c);
+        bottle = [-3, 3, lerp(0.2, 1.95, c)];
+        mouth = 'calm';
+      }
+      D.sit = hump(st, 0.4, 1.1, 8.6, 9.2);
+      D.wag = 1;
+      D.look = 14;
+      D.headYaw = 150 * hump(st, 1.4, 2.0, 8.2, 8.7);
+    }
+
+    // Gentle reactions, and the start of each comedy.
+    let calm = !!gag;
+    if (gag === 'wind') calm = gt < 1.4 || gt > 11;
+    if (gag === 'rain') calm = gt < 4.2 || gt > 8.6;
+    if (gag === 'hot') calm = gt < 3.4;
+    const { reason, w } = moodBlend(this, this.mood, dt, calm);
+    P = this.react(P, X, reason, w, { step: reason === 'rain' ? 5 : 0 });
+    if (gag) mouth = 'frown';
+    this.off = lerp(this.off, 0, Math.min(1, dt * 3));
+    let nose = 0;
+    let sweat = 0;
+
+    if (gag === 'wind') {
+      // The dog takes off and flies on its leash like a kite.
+      const k = hump(gt, 2, 4, 9.2, 10.6);
+      const g = wobble(t * 1.5, 2);
+      const pull = hump(gt, 1.4, 2.4, 10, 11);
+      const W2 = clonePose(P);
+      bend(W2, 15 + 5 * g);
+      armTo(W2, false, [W2.shoulder[0] - 21, W2.shoulder[1] + 2 - 7 * k], 1);
+      armTo(W2, true, [W2.head[0] + 9, W2.head[1] - 1], -1);
+      P = blendTo(P, W2, pull);
+      X.handZ = lerp(X.handZ ?? SHO_W, 3, pull);
+      X.hand2Z = -SHO_W - 3;
+      this.off = pull * (-6 + 7 * wobble(t * 0.9, 5));
+      dogAt = [lerp(30, -66, ramp(gt, 1.6, 2.6)) + 40 * ramp(gt, 10.6, 12), lerp(0, 62 + 12 * g, k), lerp(-30, -14, k)];
+      dogTurn = Math.sin(t * 2.1) * 0.35 * k;
+      dogRoll = k * (0.35 + 0.3 * Math.sin(t * 3.3));
+      D.air = k;
+      D.ears = 1.2 * k;
+      D.wag = k;
+      D.v = gt < 2.6 && gt > 1.6 ? 60 : 0;
+      mouth = k > 0.4 ? 'open' : 'frown';
+    } else if (gag === 'rain') {
+      const sh = hump(gt, 4.4, 4.8, 6.4, 6.8);
+      D.shake = sh;
+      D.sit = 1 - ramp(gt, 3.6, 4.2) * (1 - ramp(gt, 7.4, 8));
+      D.pant = 0;
+      if (sh > 0.3) {
+        soaked = 1;
+        const at = this.dog.rig.getWorldPosition(V3()).add(V3(rnd(-10, 12), 4, 4));
+        if (Math.random() < dt * 60) this.drops.emit(at, V3(rnd(-90, 60), rnd(30, 120), rnd(20, 120)), 0.8, 1.4, at.y - 24);
+      }
+      const k = hump(gt, 4.6, 5, 6.6, 7.4);
+      if (k > 0) {
+        const c = clonePose(P);
+        bend(c, -9);
+        armTo(c, true, [c.shoulder[0] + 17, c.shoulder[1] + 2], -1);
+        armTo(c, false, [c.shoulder[0] + 18, c.shoulder[1] + 5], -1);
+        P = blendTo(P, c, k);
+        X.handZ = lerp(X.handZ ?? SHO_W, 9, k);
+        X.hand2Z = lerp(X.hand2Z ?? -SHO_W, -13, k);
+        X.headYaw = 48 * k;
+        mouth = 'open';
+      } else if (gt > 6.6) soaked = 0.9;
+      dogAt = [24, 0, -30];
+    } else if (gag === 'cold') {
+      nose = hump(gt, 2, 4, 9, 10);
+      D.sit = 1;
+      D.pant = 0;
+      D.wag = 0;
+      D.shake = 0.12;
+      D.look = 20;
+      D.headYaw = 140;
+      mouth = 'frown';
+    } else if (gag === 'hot') {
+      const k = hump(gt, 3.4, 4.2, 6.6, 7.2);
+      const c = hump(gt, 7, 7.7, 10.2, 11);
+      if (k > 0) {
+        const c2 = standPose3();
+        const br = Math.sin(t * 7) * 2;
+        bend(c2, 48 + br);
+        c2.headTilt = 12;
+        armTo(c2, true, [6.5, -26], -1);
+        armTo(c2, false, [5, -26], -1);
+        P = blendTo(P, c2, k);
+        X.handZ = lerp(X.handZ ?? SHO_W, HIP_W + 1, k);
+        X.hand2Z = lerp(X.hand2Z ?? -SHO_W, -HIP_W - 1, k);
+        mouth = 'open';
+      }
+      if (c > 0) {
+        const C = standPose3(-3);
+        C.headTilt = -20;
+        armTo(C, true, [C.head[0] + 8, C.head[1] - 15], -1);
+        P = blendTo(P, C, c);
+        X.handZ = lerp(X.handZ ?? SHO_W, 3, c);
+        bottle = [-4, 2, lerp(0.2, 2.3, c)];
+        if (c > 0.9 && Math.random() < dt * 45) {
+          const at = this.man.head.localToWorld(V3(rnd(-3, 4), 13, rnd(-3, 3)));
+          this.drops.emit(at, V3(rnd(-18, 18), rnd(-5, 12), rnd(-14, 14)), 0.9, 1.1, this.route.height(this.s) + 0.5);
+        }
+        soaked = 0.6;
+        mouth = 'laugh';
+      }
+      sweat = ramp(gt, 1, 8) * (1 - ramp(gt, 11, 12));
+      D.lie = 1;
+      D.look = -6;
+    }
+    this.man.redNose.visible = nose > 0.02;
+    this.man.redNose.scale.setScalar(1.9 * (0.6 + 0.4 * nose));
+    this.man.redNose.material.emissiveIntensity = 0.3 + nose * (0.5 + 0.25 * Math.sin(t * 4));
+
+    // Place the runner.
+    const x = this.s + this.off;
+    const y = this.route.height(x);
+    this.man.root.position.set(x, y + lift, -8);
+    this.man.apply(P, X);
+    this.face(this.man, mouth);
+    this.bottle.visible = !!bottle;
+    if (bottle) placeInHand(this.bottle, this.man, ...bottle);
+    this.sweat.visible = sweat > 0.01;
+    this.sweat.scale.set(20 * sweat, 1, 11 * sweat);
+    this.sweat.position.set(x, y + 0.7, -8);
+
+    // The dog: beside him, jumps a moment later.
+    const dx = x - this.off + dogAt[0];
+    const dl = RunScene3D.leap(dx - this.LOG, 50, 30) * clamp(v / 60, 0, 1);
+    if (dl > 0) D.air = clamp(dl / 14, 0, 1);
+    this.dog.root.position.set(dx, this.route.height(dx) + dogAt[1] + dl, dogAt[2]);
+    this.dog.root.rotation.set(dogRoll, dogTurn, Math.atan2(this.route.height(dx + 12) - this.route.height(dx - 12), 24) + (D.air && dl ? clamp(-(dx - this.LOG) / 50, -1, 1) * 0.35 : 0));
+    this.dog.pose(dt, t, D);
+    this.leash.visible = leash;
+    if (leash) boneTo(this.leash, this.man.arm.f.hand.getWorldPosition(V3()), this.dog.collarAt(), 10);
+
+    // Tape: whole in front of him, then in two ends on his chest.
+    const fx = this.s < this.FIN ? this.FIN : this.FIN + this.L;
+    this.tape.position.set(fx + 4, this.route.height(this.FIN) + 62, -8);
+    this.tapeEnds.forEach(({ c, sd }) => {
+      c.m.visible = this.finT < 3;
+      if (!c.m.visible) return;
+      // Around the chest and then fluttering behind him.
+      const len = 40 * (1 - ramp(this.finT, 2.4, 3) * 0.95);
+      c.shape((a, b) => {
+        const u = a * 2.2;
+        const w = Math.max(0, u - 1);
+        const q = Math.min(1, u) * 1.7;
+        return [Math.cos(q) * 7 - w * len * 0.8, 17 - b * 4.4 - w * 5 + Math.sin(w * 6 - t * 15 + sd) * 3 * w, sd * (Math.sin(q) * 10.6 + w * 6 + Math.sin(w * 5 - t * 12) * 2.5 * w)];
+      });
+    });
+    this.confetti.step(dt, this.look.wind, this.route.height(this.FIN));
+
+    // Puddles splash under the shoes in the rain.
+    if (v > 30 && this.look.rain > 0.1 && !this.look.snow && Math.random() < dt * 9) this.splash(V3(x + rnd(-8, 8), y + 1, -4), 2, 30, 50, 0.8);
+    this.bodies(dt, [this.man], soaked);
+  }
+
+  frame() {
+    const b = this.man.root.position;
+    const kite = this.gag === 'wind' ? hump(this.gagT, 1.2, 2.4, 10, 11.5) : 0;
+    const x = this.s + 6;
+    return { x, z: -8, y: this.route.height(this.s) + 50 + kite * 8 + (b.y - this.route.height(b.x)) * 0.3, lz: -14, lo: x - 30 - 62 * kite, hi: x + 46 };
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ *  On the water: open sea with a green coast, a lighthouse, buoys,
+ *  other boats, dolphins and gulls. Used by the motorboat and the
+ *  sailing boat, which only bring their own boat and crew.
+ * ------------------------------------------------------------------ */
+
+/**
+ * A boat's skin from its lines. o = { x0, x1, beam(f), top(f), keel(f) }
+ * with f = 0 at the stern and 1 at the bow; u0..u1 is the part of the
+ * side from the keel (0) to the rim (1), both sides when both is set.
+ */
+function hullSkin(o, u0, u1, grow, side) {
+  const nx = 36;
+  const nu = 14;
+  return L3D.gridShape(nx, nu, (i, j) => {
+    const f = i / nx;
+    const u = side ? (side > 0 ? lerp(u0, u1, j / nu) : lerp(-u1, -u0, j / nu)) : lerp(-1, 1, j / nu);
+    const a = Math.abs(u);
+    const k = o.keel(f);
+    return [lerp(o.x0, o.x1, f), k + (o.top(f) - k) * a ** 2.6, Math.sign(u) * (o.beam(f) * a ** 0.6 + (a > 0.01 ? grow : 0)), 0, 1, 0];
+  }).smoothNormals();
+}
+
+/** Flat sheet across the boat between f0 and f1; y(f), half width w(f). */
+function deckSheet(o, f0, f1, y, w, camber = 0) {
+  return L3D.gridShape(24, 6, (i, j) => {
+    const f = lerp(f0, f1, i / 24);
+    const s = 1 - (2 * j) / 6;
+    return [lerp(o.x0, o.x1, f), y(f) + camber * (1 - s * s), w(f) * s, 0, 1, 0];
+  }).smoothNormals();
+}
+
+/** Hull with stripe, decks, floor, rim and stern as one Node. */
+function boatHull(key, o, c) {
+  const g = new L3D.Node();
+  const at = (f) => lerp(o.x0, o.x1, f);
+  const put = (k, make, m) => { const q = mesh(geo(`${key}-${k}`, make), m); g.add(q); return q; };
+  put('skin', () => hullSkin(o, 0, 1, 0, 0), mat(c.hull, { rough: 0.3, side: L3D.DOUBLE }));
+  const sm = mat(c.stripe, { rough: 0.4, side: L3D.DOUBLE });
+  [1, -1].forEach((sd) => put(`stripe${sd}`, () => hullSkin(o, 0.87, 0.94, 0.5, sd), sm));
+  // Stern: a flat board.
+  put('stern', () => {
+    const pos = [];
+    const p = (u) => { const a = Math.abs(u); return [at(0) - 0.2, o.keel(0) + (o.top(0) - o.keel(0)) * a ** 2.6, Math.sign(u) * o.beam(0) * a ** 0.6]; };
+    for (let i = 0; i < 20; i += 1) pos.push(at(0) - 0.2, o.top(0), 0, ...p(-1 + i / 10), ...p(-1 + (i + 1) / 10));
+    return new L3D.Geometry().put('position', pos).smoothNormals();
+  }, mat(c.hull, { rough: 0.3, side: L3D.DOUBLE }));
+  const wood = mat(c.deck, { rough: 0.7, side: L3D.DOUBLE });
+  put('fore', () => deckSheet(o, o.cock[1], 1, (f) => o.top(f) - 1, (f) => o.beam(f) * 0.98, 3), wood);
+  put('aft', () => deckSheet(o, 0, o.cock[0], (f) => o.top(f) - 1, (f) => o.beam(f) * 0.98, 1), wood);
+  // Side decks along the cockpit, its floor and its walls.
+  const inner = (f) => o.beam(f) * 0.98 - o.sideDeck;
+  [1, -1].forEach((sd) => {
+    put(`side${sd}`, () => L3D.gridShape(20, 1, (i, j) => {
+      const f = lerp(o.cock[0], o.cock[1], i / 20);
+      const w = (sd > 0) === (j === 0) ? o.beam(f) * 0.98 : inner(f);
+      return [at(f), o.top(f) - 1, sd * w, 0, 1, 0];
+    }).smoothNormals(), wood);
+    put(`wall${sd}`, () => L3D.gridShape(20, 1, (i, j) => {
+      const f = lerp(o.cock[0], o.cock[1], i / 20);
+      return [at(f), j ? o.top(f) - 1 : o.floor, sd * inner(f), 0, 1, 0];
+    }).smoothNormals(), mat(c.inside, { rough: 0.7, side: L3D.DOUBLE }));
+  });
+  put('floor', () => deckSheet(o, o.cock[0], o.cock[1], () => o.floor, inner), mat(c.floor, { rough: 0.8, side: L3D.DOUBLE }));
+  o.cock.forEach((f, i) => put(`end${i}`, () => {
+    const b = L3D.box(1.2, o.top(f) - o.floor, inner(f) * 2);
+    return b.translate(at(f), (o.top(f) + o.floor) / 2 - 1, 0);
+  }, mat(c.inside, { rough: 0.7, side: L3D.DOUBLE })));
+  // Rim all around.
+  put('rim', () => {
+    const list = [];
+    [1, -1].forEach((sd) => {
+      for (let i = 0; i < 22; i += 1) {
+        const q = [i / 22, (i + 1) / 22].map((f) => V3(at(f), o.top(f), sd * o.beam(f)));
+        list.push(tubeGeo(q[0], q[1], 1.3, 6));
+      }
+    });
+    return mergeGeos(list);
+  }, mat(c.rim, { rough: 0.35, metal: 0.2 }));
+  return g;
+}
+
+/** Foam on the water: flat white patches that spread and vanish. */
+class Foam3D {
+  constructor(stage, n = 130) {
+    this.stage = stage;
+    this.m = new L3D.Swarm(geo('foam-disc', () => { const d = L3D.disc(1, 12); d.rotateX(-Math.PI / 2); return d; }),
+      L3D.plain({ color: '#F4FAFF', transparent: true, opacity: 0.5, depthWrite: false }), n);
+    this.m.cull = false;
+    this.list = Array.from({ length: n }, () => ({ age: 1, x: 0, z: 0, vx: 0, vz: 0, r: 4, life: 1 }));
+    this.m4 = new L3D.Mat4();
+    this.q = new L3D.Quat();
+    stage.add(this.m);
+    stage.world.onWrap.push((dx) => this.list.forEach((f) => { f.x += dx; }));
+  }
+
+  emit(x, z, vx, vz, r, life) {
+    const f = this.list.find((q) => q.age >= 1);
+    if (f) Object.assign(f, { age: 0, x, z, vx, vz, r, life });
+  }
+
+  step(dt) {
+    const W = this.stage.world;
+    this.list.forEach((f, i) => {
+      if (f.age >= 1) this.m4.makeScale(0, 0, 0);
+      else {
+        f.age += dt / f.life;
+        f.x += f.vx * dt;
+        f.z += f.vz * dt;
+        f.vx *= Math.exp(-dt * 1.2);
+        f.vz *= Math.exp(-dt * 1.2);
+        const s = Math.max(0, f.r * (0.5 + f.age * 1.3) * (f.age > 0.55 ? (1 - f.age) / 0.45 : 1));
+        this.m4.compose(V3(f.x, W.waterAt(f.x, f.z) + 1.1 + (i % 7) * 0.06, f.z), this.q, V3(s * 1.5, 1, s * 0.8));
+      }
+      this.m.setMatrixAt(i, this.m4);
+    });
+    this.m.matrices.needsUpdate = true;
+  }
+}
+
+class WaterScene3D extends Stage3D {
+  constructor(canvas, cam) {
+    const L = 6400;
+    const tau = Math.PI * 2;
+    super(canvas, {
+      length: L,
+      style: 'water',
+      z0: -760,
+      z1: -740,
+      treeZ: -930,
+      height: () => SEA_Y - 60,
+      beach: () => 0,
+      // A coast with hills, bays and gaps to the open sea.
+      land: (x, z) => {
+        const d = -z - 800;
+        if (d < 0) return SEA_Y - 40;
+        const h = 62 + 70 * Math.sin((tau * 2 * x) / L + 0.6) + 52 * Math.sin((tau * 5 * x) / L + 2.1) + 22 * Math.sin((tau * 11 * x) / L) + 18 * Math.sin(z * 0.012 + (tau * 3 * x) / L);
+        return SEA_Y - 26 + ease(d / 420) * h - Math.max(0, d - 950) * 0.3;
+      },
+    }, cam);
+    this.L = L;
+    this.s = 0;
+    this.GAG = { wind: 13, rain: 11, cold: 13, hot: 11, calm: 13 };
+    this.white = new Drops3D(this.world.scene, 130, '#F4FAFF');
+    this.world.onWrap.push((dx) => this.white.shift(dx));
+    this.foam = new Foam3D(this);
+
+    // Lighthouse on its rock.
+    const lh = new L3D.Node();
+    const rock = mat('#6F7681', { rough: 0.95, flat: true });
+    [[0, 0, 0, 74, 34, 54], [-54, -6, 14, 40, 22, 34], [58, -6, 8, 44, 20, 32]].forEach(([x, y, z, a, b, c], i) => {
+      const r = mesh(geo('rock', () => L3D.ball(1, 9, 6)), rock);
+      r.position.set(x, y, z);
+      r.scale.set(a, b, c);
+      r.rotation.y = i * 1.3;
+      lh.add(r);
+    });
+    for (let i = 0; i < 5; i += 1) {
+      const r0 = 21 - i * 2;
+      const b = mesh(geo(`lh-${i}`, () => L3D.tube(r0 - 2, r0, 34, 24)), mat(i % 2 ? '#F4F6F8' : '#D8453C', { rough: 0.6 }));
+      b.position.y = 46 + i * 34;
+      lh.add(b);
+    }
+    const gal = mesh(geo('lh-gal', () => L3D.tube(16, 16, 3, 24)), mat('#2A3445', { rough: 0.6 }));
+    gal.position.y = 200;
+    lh.add(gal);
+    const lamp = mesh(geo('lh-lamp', () => L3D.tube(8, 8, 18, 16)), mat('#FFE9A8', { rough: 0.3, emissive: '#FFD873', emissiveIntensity: 0.8 }));
+    lamp.position.y = 210;
+    lh.add(lamp);
+    const roof = mesh(geo('lh-roof', () => L3D.cone(13, 14, 20)), mat('#D8453C', { rough: 0.6 }));
+    roof.position.y = 226;
+    lh.add(roof);
+    this.periodic(lh, 1500, -560, SEA_Y);
+    this.periodic(lh.clone(), 4700, -620, SEA_Y);
+
+    // Buoys, red and green in turns.
+    this.buoys = [];
+    for (let i = 0; i < 8; i += 1) {
+      const b = new L3D.Node();
+      const col = mat(i % 2 ? '#22A85A' : '#E0453A', { rough: 0.45 });
+      const body = mesh(geo('buoy', () => L3D.lathe([[0, -8], [10, -6], [12, 0], [10, 5], [5, 9], [3.6, 26], [0, 27]], 20)), col);
+      const ringM = mesh(geo('buoy-r', () => L3D.tube(4.9, 5.4, 4, 16)), mat('#F4F6F8', { rough: 0.5 }));
+      ringM.position.y = 13;
+      const top = blob('#FFC107', 2.4, 2.4, 2.4, { rough: 0.3, emissive: '#FFC107', emissiveIntensity: 0.4 });
+      top.position.y = 29;
+      [body, ringM, top].forEach((m) => b.add(m));
+      this.add(b);
+      this.buoys.push({ b, x: 300 + i * (L / 8), z: i % 2 ? -150 : -105 });
+    }
+
+    // Other boats far out.
+    this.traffic = [
+      { o: PROPS.sailboat(), x: 400, z: -430, v: -26, s: 0.95 },
+      { o: PROPS.sailboat(), x: 2600, z: -590, v: -20, s: 1 },
+      { o: PROPS.motorboat(), x: 1900, z: -360, v: -95, s: 0.8 },
+    ];
+    this.traffic.forEach((b) => { b.o.scale.setScalar(b.s); this.add(b.o); });
+
+    this.dolphins = [0, 1].map((i) => {
+      const d = new Dolphin3D();
+      d.root.visible = false;
+      this.add(d.root);
+      return { d, i, k: -1 };
+    });
+    this.dolT = 5;
+    this.gull = new Gull3D();
+    this.add(this.gull.root);
+    this.gull2 = new Gull3D();
+    this.add(this.gull2.root);
+    this.penguin = new Penguin3D();
+    this.penguin.root.visible = false;
+    this.add(this.penguin.root);
+    this.bucket = bucket3D();
+    this.bucket.visible = false;
+
+    this.boat = this.add(new L3D.Node());     // place, turn and pitch
+    this.hull = new L3D.Node();               // rolls inside
+    this.boat.add(this.hull);
+    this.lift = 0;
+    this.pitch = 0;
+  }
+
+  /** Boat on the waves: mean height and slopes under its length. */
+  float(half, dt) {
+    const W = this.world;
+    const w = (dx, dz) => W.waterAt(this.s + dx, dz);
+    const y = (w(-half * 0.6, 0) + w(0, 0) * 2 + w(half * 0.6, 0)) / 4;
+    const p = Math.atan2(w(half * 0.7, 0) - w(-half * 0.7, 0), half * 1.4);
+    const r = Math.atan2(w(0, 26) - w(0, -26), 52);
+    const k = Math.min(1, dt * 7);
+    this.fy = this.fy === undefined ? y : lerp(this.fy, y, k);
+    this.fp = lerp(this.fp || 0, p, k);
+    this.fr = lerp(this.fr || 0, r, k);
+  }
+
+  /** Everything around the boat. */
+  around(dt) {
+    const { t } = this;
+    const W = this.world;
+    const c = this.s;
+    const near = (x) => c + wrap(x - c, -this.L / 2, this.L / 2);
+    this.buoys.forEach((q, i) => {
+      const x = near(q.x);
+      q.b.position.set(x, W.waterAt(x, q.z), q.z);
+      q.b.rotation.z = Math.sin(t * 1.4 + i) * 0.14;
+      q.b.rotation.x = Math.sin(t * 1.1 + i * 2) * 0.1;
+    });
+    this.traffic.forEach((q, i) => {
+      q.x += q.v * dt;
+      const x = c + wrap(q.x - c, -1500, 1500);
+      q.o.position.set(x, W.waterAt(x, q.z), q.z);
+      q.o.rotation.z = Math.sin(t * 0.9 + i) * 0.03;
+    });
+
+    // Dolphins leap alongside now and then, one after the other.
+    const nice = this.vel > 40;
+    this.dolT -= dt;
+    if (this.dolT <= 0 && nice) {
+      this.dolphins.forEach((q) => { q.k = -q.i * 0.45; q.x = c + 80 + this.vel * 0.55 - q.i * 62; q.z = -78 - q.i * 26; q.on = true; });
+      this.dolT = rnd(8, 13);
+    }
+    this.dolphins.forEach((q) => {
+      q.d.root.visible = false;
+      if (!q.on) return;
+      q.k += dt / 1.25;
+      if (q.k < 0) return;
+      const x = q.x + (this.vel * 0.7 + 60) * 1.25 * q.k;
+      const h = Math.sin(clamp(q.k, 0, 1) * Math.PI);
+      if (!q.up) { q.up = true; this.burstAt(x, q.z, 9); }
+      q.d.root.visible = true;
+      q.d.root.position.set(x, SEA_Y - 26 + 84 * h, q.z);
+      q.d.root.rotation.z = Math.cos(clamp(q.k, 0, 1) * Math.PI) * 0.95;
+      if (q.k >= 1) { q.on = false; q.up = false; this.burstAt(x, q.z, 14); }
+    });
+
+    // White caps in strong wind.
+    const wind = this.look.wind || 0;
+    if (wind > 22 && Math.random() < dt * (wind - 18) * 0.55) {
+      const z = rnd(-330, 170);
+      this.foam.emit(c + rnd(-420, 420), z, -wind * 0.5, 0, rnd(5, 12), rnd(1.2, 2));
+    }
+
+    // Penguin on its floe, only when it is far too cold.
+    const g = this.gag === 'cold';
+    this.penguin.root.visible = g;
+    if (g) {
+      const k = this.gagT / this.GAG.cold;
+      const x = c + lerp(330, -330, k);
+      const z = this.floeZ || 82;
+      this.penguin.root.position.set(x, W.waterAt(x, z) + 4, z);
+      this.penguin.root.rotation.set(Math.sin(t * 1.3) * 0.04, -1.1, Math.sin(t * 1.1) * 0.05);
+      this.penguin.pose(t, hump(k, 0.3, 0.36, 0.72, 0.78));
+    }
+    this.foam.step(dt);
+    this.white.step(dt);
+  }
+
+  /** White splash on the water. */
+  burstAt(x, z, n) {
+    const y = this.world.waterAt(x, z);
+    for (let i = 0; i < n; i += 1) this.white.emit(V3(x + rnd(-8, 8), y + 1, z + rnd(-6, 6)), V3(rnd(-34, 34), rnd(50, 135), rnd(-30, 30)), 0.8, rnd(1, 2.2), y - 3);
+    for (let i = 0; i < 3; i += 1) this.foam.emit(x + rnd(-10, 10), z + rnd(-6, 6), 0, 0, rnd(7, 13), 1.4);
+  }
+
+  /** Gulls sail along; on calm stretches one sits down on the boat. */
+  gulls(perch, sit) {
+    const { t } = this;
+    const c = this.s;
+    const windy = this.look.wind > 34 || this.look.rain > 0.5;
+    const a = V3(c - 40 + Math.sin(t * 0.37) * 90, 96 + Math.sin(t * 0.8) * 10, -70 + Math.cos(t * 0.37) * 40);
+    this.sitW = lerp(this.sitW || 0, sit && !windy ? 1 : 0, 0.03);
+    const on = this.sitW > 0.985;
+    const p = V3().lerpVectors(a, perch, ease(this.sitW));
+    this.gull.root.position.copy(p);
+    this.gull.root.rotation.set(0, on ? 0 : Math.sin(t * 0.37) * 0.4, 0);
+    this.gull.root.visible = !windy;
+    this.gull.pose(t, !on);
+    this.gull2.root.position.set(c + 130 + Math.sin(t * 0.29 + 2) * 120, 128 + Math.sin(t * 0.7) * 12, -190);
+    this.gull2.pose(t + 1.7, true);
+    this.gull2.root.visible = !windy;
+  }
+
+  /**
+   * One round of bailing with the bucket (seconds u of 1.7): scoop, lift,
+   * throw over the side. Returns the hand in the person's own frame.
+   */
+  bail(rig, u, low, throwTo) {
+    const hand = keyed([[0, low], [0.35, [low[0], low[1] + 5]], [0.8, [low[0] - 1, low[1] - 26]], [1.05, throwTo], [1.3, throwTo], [1.7, low]], u, lerpPt);
+    this.bucket.visible = true;
+    const tip = keyed([[0.8, 0], [1.05, 1.7], [1.3, 1.7], [1.6, 0]], u, lerp);
+    if (u > 0.95 && u < 1.2) {
+      const at = this.bucket.localToWorld(V3(0, -4, 0));
+      const dir = V3(throwTo[0] - low[0], 0, 0);
+      const to = rig.body.localToWorld(dir).sub(rig.body.localToWorld(V3())).normalize();
+      for (let i = 0; i < 3; i += 1) this.drops.emit(at, V3(to.x * 90 + rnd(-20, 20), rnd(30, 70), to.z * 90 + rnd(-20, 20)), 0.9, 1.5, SEA_Y);
+    }
+    return { hand, tip };
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Motorboat in 3D: a couple in a fast little boat: cruising, a sprint
+ *  over the waves with real hops, an easy stretch where they wave and a
+ *  gull sits down on the bow; dolphins leap alongside.
+ *  When the weather says no, the boat lies still on the waves:
+ *    storm  his cap flies off, a big wave comes over the side
+ *    rain   he bails out the water, she keeps the umbrella
+ *    cold   a penguin on an ice floe drifts by and greets
+ *    heat   a bucket of sea water over the head
+ * ------------------------------------------------------------------ */
+class BoatScene3D extends WaterScene3D {
+  constructor(canvas) {
+    super(canvas, V3(110, 92, 455));
+    this.PLAN = [[1300, 1, 'cruise'], [1500, 1.6, 'sprint'], [1000, 1, 'cruise'], [900, 0.5, 'easy'], [1700, 1.15, 'cruise']];
+    this.speed = 205;
+    const o = {
+      x0: -104,
+      x1: 126,
+      beam: (f) => 39 * (f < 0.5 ? 0.9 + 0.2 * f : Math.sqrt(Math.max(0.0009, 1 - ((f - 0.5) / 0.5) ** 2.4))),
+      top: (f) => 31 + 13 * f * f,
+      keel: (f) => (f < 0.55 ? -14 : -14 + 50 * ((f - 0.55) / 0.45) ** 2.4),
+      cock: [0.1, 0.6],
+      sideDeck: 7,
+      floor: 9,
+    };
+    this.hull.add(boatHull('motor', o, { hull: '#F4F6F8', stripe: '#3D8BFF', deck: '#E9EDF2', inside: '#DCE3EB', floor: '#B98F62', rim: '#A9B8C9' }));
+    const put = (m, x, y, z) => { m.position.set(x, y, z); this.hull.add(m); return m; };
+    const red = mat('#E0453A', { rough: 0.6 });
+    const dark = mat('#1B2230', { rough: 0.4 });
+    // Seats: one at the wheel, a bench at the back.
+    put(mesh(geo('seat', () => L3D.box(22, 5, 24)), red), 2, 26, 13);
+    put(mesh(geo('seat-b', () => L3D.box(5, 24, 24)), red), -12, 38, 13);
+    put(mesh(geo('seat-f', () => L3D.tube(3, 4, 16, 12)), dark), 2, 16, 13);
+    put(mesh(geo('bench-m', () => L3D.box(22, 16, 52)), red), -62, 18, 0);
+    put(mesh(geo('bench-mb', () => L3D.box(5, 16, 54)), red), -75, 34, 0);
+    // Dashboard, wheel, windscreen.
+    put(mesh(geo('dash-m', () => L3D.box(12, 30, 62)), mat('#E9EDF2', { rough: 0.5 })), 34, 25, 0);
+    this.wheel = put(mesh(geo('wheel-m', () => { const r = L3D.ring(8, 1.1, 8, 24); r.rotateY(Math.PI / 2); return r; }), dark), 25, 41, 13);
+    this.wheel.rotation.z = 0.35;
+    const glass = put(new L3D.Mesh(geo('screen-m', () => L3D.gridShape(14, 1, (i, j) => {
+      const a = (i / 14 - 0.5) * 2;
+      return [40 - a * a * 16 - j * 11, 37 + j * 24, -a * 34 * (1 - j * 0.08), 1, 0, 0];
+    }).smoothNormals()), L3D.lit({ color: '#9FD0F0', roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.38, side: L3D.DOUBLE, depthWrite: false })), 0, 0, 0);
+    glass.receiveShadow = false;
+    put(mesh(geo('screen-r', () => {
+      const pt3 = (i) => { const a = (i / 14 - 0.5) * 2; return V3(29 - a * a * 16, 61, -a * 31.3); };
+      return mergeGeos(Array.from({ length: 14 }, (_, i) => tubeGeo(pt3(i), pt3(i + 1), 0.9, 6)));
+    }), mat('#A9B8C9', { rough: 0.3, metal: 0.5 })), 0, 0, 0);
+    // Outboard motor.
+    const eng = new L3D.Node();
+    eng.position.set(-113, 34, 0);
+    const cowl = blob('#1B2230', 11, 12, 9, { material: dark });
+    cowl.position.y = 8;
+    eng.add(cowl);
+    const stripe = mesh(geo('eng-s', () => L3D.box(16, 2, 18.6)), mat('#3D8BFF', { rough: 0.4 }));
+    stripe.position.y = 6;
+    eng.add(stripe);
+    const leg = mesh(geo('eng-l', () => L3D.box(8, 44, 5)), dark);
+    leg.position.y = -20;
+    eng.add(leg);
+    this.hull.add(eng);
+    this.engine = eng;
+    // Flag at the stern.
+    put(mesh(tubeGeo(V3(-98, 32, -26), V3(-106, 74, -26), 0.8, 6), mat('#C3D0E0', { rough: 0.4 })), 0, 0, 0);
+    this.flag = new Cloth3D(8, 3, '#FF7A1A');
+    this.hull.add(this.flag.m);
+
+    this.man = new Person3D({ kind: 'man', hairStyle: 'short', shirt: '#1F3A5F', sleeves: 'long', pants: '#E8E2D4', shoes: '#F4F7FA', hair: '#5E4E40', brow: '#4A3426' });
+    this.man.root.position.set(1, o.floor, 13);
+    this.hull.add(this.man.root);
+    this.cap = captainCap3D(this.man.headR);
+    this.man.head.add(this.cap);
+    this.flyCap = captainCap3D(this.man.headR);
+    this.flyCap.visible = false;
+    this.add(this.flyCap);
+    this.woman = new Person3D({ kind: 'woman', shirt: '#FF7A1A', pants: SKIN3, legs: 'skin', skirt: '#F2F6FB', shoes: '#C0392B', hair: '#6B3A1E', brow: '#4A2A16', sleeves: 'short', scale: 0.92 });
+    this.woman.root.position.set(-62, o.floor, 4);
+    this.hull.add(this.woman.root);
+    this.umbrella = PROPS.umbrella();
+    this.umbrella.visible = false;
+    this.umbrella.scale.setScalar(0.9);
+    this.hull.add(this.umbrella);
+    this.man.body.add(this.bucket);
+    this.hop = 0;
+    this.hopV = 0;
+    this.hopT = 1;
+  }
+
+  update(dt) {
+    const { t } = this;
+    // Where on the route, and how fast.
+    let q = wrap(this.s, 0, this.L);
+    const seg = this.PLAN.find((g) => { if (q < g[0]) return true; q -= g[0]; return false; }) || this.PLAN[4];
+    const mode = seg[2];
+    this.drive(seg[1] * this.speed * this.pace, dt, 90, 90);
+    this.s += this.vel * dt;
+    if (this.s >= this.L) this.s -= this.L;
+    this.gagClock(dt, this.vel < 12 && this.paceTarget < 0.02);
+    const { gag } = this;
+    const gt = this.gagT;
+    const v = this.vel / this.speed;
+    const W = this.world;
+
+    // Hops over the waves in the sprint.
+    this.float(104, dt);
+    this.hopT -= dt;
+    if (mode === 'sprint' && v > 1.25 && this.hop <= 0 && this.hopT <= 0) { this.hopV = 62; this.hopT = rnd(1.5, 2.6); this.hop = 0.01; }
+    if (this.hop > 0) {
+      this.hopV -= 150 * dt;
+      this.hop += this.hopV * dt;
+      if (this.hop <= 0) {
+        this.hop = 0;
+        for (let i = 0; i < 26; i += 1) this.white.emit(V3(this.s + rnd(10, 80), SEA_Y + 3, rnd(-1, 1) > 0 ? 40 : -40), V3(this.vel * 0.55 + rnd(-40, 40), rnd(50, 150), rnd(-70, 70)), 0.9, rnd(1.2, 2.6), SEA_Y - 3);
+      }
+    }
+    const plane = clamp(v, 0, 1.6);
+    this.pitch = lerp(this.pitch, plane * 0.062 + (this.hop > 0 ? clamp(this.hopV * 0.0022, -0.09, 0.12) : 0), Math.min(1, dt * 5));
+    const rough = 1 + (gag === 'wind' ? 1.1 : 0);
+    this.boat.position.set(this.s, this.fy + plane * 6 + this.hop, 0);
+    this.boat.rotation.set(0, Math.sin(t * 0.5) * 0.05 * v, this.fp * (1 - plane * 0.35) * rough + this.pitch);
+    this.hull.rotation.x = -this.fr * rough + Math.sin(t * 0.5 + 0.4) * 0.05 * v + (gag === 'wind' ? Math.sin(t * 1.9) * 0.1 : Math.sin(t * 1.2) * 0.02);
+    this.engine.rotation.z = -0.06 * plane;
+
+    // Wake and spray.
+    if (v > 0.12) {
+      const n = v * 34 * dt;
+      for (let i = 0; i < n + Math.random() - 0.5; i += 1) {
+        const sd = Math.random() < 0.5 ? 1 : -1;
+        this.foam.emit(this.s - 112 + rnd(-8, 4), rnd(-14, 14), -10, sd * rnd(4, 16), rnd(6, 12) * Math.min(1.2, 0.5 + v), rnd(1.3, 2.1));
+        this.foam.emit(this.s + rnd(-30, 50), sd * 40, 0, sd * rnd(22, 44) * v, rnd(4, 8), rnd(0.9, 1.5));
+      }
+      if (this.hop <= 0 && Math.random() < v * dt * 46) {
+        const sd = Math.random() < 0.6 ? 1 : -1;
+        this.white.emit(V3(this.s + rnd(20, 66), this.fy + 5, sd * 36), V3(this.vel * 0.5, rnd(30, 80) * v, sd * rnd(30, 80) * v), 0.7, rnd(0.9, 1.9), SEA_Y - 3);
+        this.white.emit(V3(this.s - 114, this.fy + 4, rnd(-7, 7)), V3(this.vel * 0.3, rnd(40, 95) * v, rnd(-20, 20)), 0.7, rnd(0.9, 1.9), SEA_Y - 3);
+      }
+    }
+
+    // ----- crew -----
+    const M = sitPose3(21, -3 + 5 * Math.max(0, plane - 0.9), [23, 18]);
+    const F = sitPose3(20, -7, [22, 18]);
+    const XM = {};
+    const XF = {};
+    const steer = Math.sin(t * 0.9) * 0.25;
+    this.wheel.rotation.x = steer;
+    const grip = [21.5, -33.5];
+    armTo(M, true, [grip[0], grip[1] + steer * 4], -1);
+    armTo(M, false, [grip[0], grip[1] - steer * 4], -1);
+    XM.handZ = 7.5;
+    XM.hand2Z = -7.5;
+    let mm = 'smile';
+    let mf = v > 1.3 ? 'laugh' : 'smile';
+    let soaked = 0;
+    let capOn = true;
+    let umb = false;
+    this.bucket.visible = false;
+    if (v > 1.3) {
+      // She throws her arms up in the sprint.
+      const k = ramp(v, 1.3, 1.5);
+      armTo(F, true, lerpPt(F.hand, [F.head[0] + 2 + Math.sin(t * 8) * 2, F.head[1] - 16], k), -1);
+      armTo(F, false, lerpPt(F.hand2, [F.head[0] - 1 - Math.sin(t * 8) * 2, F.head[1] - 16], k), -1);
+      XF.handZ = 16;
+      XF.hand2Z = -16;
+    } else if (mode === 'easy' && !gag) {
+      // Both turn to the viewer and wave.
+      XF.headYaw = -62;
+      XM.headYaw = -50;
+      armTo(F, true, [F.shoulder[0] + 9 + Math.sin(t * 9) * 4, F.shoulder[1] - 19], -1);
+      XF.handZ = 19;
+    }
+    // While it is a no: hands off the wheel, gentle reactions.
+    const own = (gag === 'rain') || (gag === 'hot' && gt > 3.4 && gt < 8.6) || (gag === 'wind' && gt > 2.2);
+    const { reason, w } = moodBlend(this, this.mood, dt, !!gag && !own);
+    let P = this.react(M, XM, reason, w);
+    let Q = this.react(F, XF, gag === 'rain' ? null : reason, w, { seed: 2.4 });
+    if (gag) { mm = 'frown'; mf = 'frown'; }
+
+    if (gag === 'wind') {
+      const k = ramp(gt, 2.2, 2.8) * (1 - ramp(gt, 12, 12.8));
+      // Holds on to the wheel, low; one hand goes after the cap.
+      const c = sitPose3(20, 16, [23, 18]);
+      armTo(c, true, [grip[0], grip[1]], -1);
+      armTo(c, false, [grip[0], grip[1]], -1);
+      const reach = hump(gt, 3, 3.4, 4.6, 5.2);
+      armTo(c, true, lerpPt(c.hand, [c.head[0] - 13, c.head[1] - 15], reach), -1);
+      P = blendTo(P, c, k);
+      XM.handZ = 7.5;
+      XM.hand2Z = -7.5;
+      const f2 = sitPose3(20, 24, [22, 18]);
+      armTo(f2, true, [f2.head[0] + 2, f2.head[1] - 7], -1);
+      armTo(f2, false, [f2.head[0] - 2, f2.head[1] - 7], 1);
+      Q = blendTo(Q, f2, k);
+      XF.handZ = 6;
+      XF.hand2Z = -6;
+      capOn = gt < 3 || gt > 12.4;
+      if (reach > 0.1) mm = 'open';
+      if (gt > 6.6 && gt < 6.6 + dt * 1.5) {
+        for (let i = 0; i < 60; i += 1) this.white.emit(V3(this.s + rnd(-90, 90), SEA_Y + 18, rnd(38, 60)), V3(rnd(-70, 10), rnd(110, 210), rnd(-95, -30)), 1.2, rnd(1.6, 3.4), SEA_Y - 3);
+      }
+      if (gt > 7) soaked = 1;
+      if (gt > 7 && gt < 9) { mm = 'open'; mf = 'open'; }
+      const ft = gt - 3;
+      this.flyCap.visible = ft > 0 && ft < 3.2;
+      if (this.flyCap.visible) {
+        if (!this.capFrom || ft < 0.05) this.capFrom = this.man.head.localToWorld(V3(0, 5, 0));
+        this.flyCap.position.set(this.capFrom.x - ft * ft * 34 - ft * 20, this.capFrom.y + 26 * Math.sin(ft * 1.4) + ft * 12, this.capFrom.z - ft * 14);
+        this.flyCap.rotation.set(ft * 3, ft * 5, ft * 7);
+      }
+    } else this.flyCap.visible = false;
+    if (gag === 'rain') {
+      // Bails out the boat, bucket by bucket, while she stays dry.
+      const u = (gt % 1.7);
+      const lean = keyed([[0, 34], [0.35, 38], [0.8, 8], [1.05, 4], [1.3, 4], [1.7, 34]], u, lerp);
+      const c = sitPose3(21, lean, [23, 14]);
+      const b = this.bail(this.man, u, [27, -17], [31, -43]);
+      armTo(c, true, b.hand, -1);
+      armTo(c, false, [b.hand[0] - 2, b.hand[1] + 1], -1);
+      P = blendTo(P, c, ramp(gt, 0, 0.5));
+      XM.handZ = 5;
+      XM.hand2Z = -1;
+      this.bucketTip = b.tip;
+      soaked = 1;
+      umb = true;
+      mf = gt % 5 > 2.6 ? 'laugh' : 'smile';
+      this.manYaw = lerp(this.manYaw || 0, -0.95, Math.min(1, dt * 4));
+    } else this.manYaw = lerp(this.manYaw || 0, 0, Math.min(1, dt * 4));
+    if (gag === 'cold') {
+      // Both follow the penguin with their eyes.
+      const near = hump(gt, 2.5, 3.5, 9.5, 10.5);
+      const p = this.penguin.root.position;
+      [[this.man, XM], [this.woman, XF]].forEach(([rig, X]) => {
+        const l = rig.body.worldToLocal(p.clone());
+        X.headYaw = near * clamp(Math.atan2(-l.z, l.x) / RAD, -105, 105);
+      });
+      if (near > 0.5) { mm = 'open'; mf = 'laugh'; }
+    }
+    if (gag === 'hot') {
+      const c = hump(gt, 3.4, 4.2, 7.8, 8.6);
+      if (c > 0) {
+        const pour = hump(gt, 5, 5.5, 7.2, 7.8);
+        const h = sitPose3(21, -2, [23, 18]);
+        const hand = lerpPt([25, -27], [h.head[0] + 5, h.head[1] - 23], ramp(gt, 4, 5) * (1 - ramp(gt, 7.4, 8.2)));
+        armTo(h, true, hand, -1);
+        armTo(h, false, [hand[0] - 1, hand[1] + 1], -1);
+        h.headTilt = -8 * pour;
+        P = blendTo(P, h, c);
+        XM.handZ = 5;
+        XM.hand2Z = -5;
+        this.bucket.visible = true;
+        this.bucketTip = pour * 2.5;
+        if (pour > 0.6 && gt < 6.8) {
+          const at = this.man.head.localToWorld(V3(rnd(-4, 5), 12, rnd(-4, 4)));
+          for (let i = 0; i < 2; i += 1) this.drops.emit(at, V3(rnd(-26, 26), rnd(-10, 20), rnd(-20, 20)), 0.8, 1.5, at.y - 42);
+          soaked = 1;
+          mm = 'open';
+          mf = 'laugh';
+        }
+      }
+      if (gt > 7 && gt < 10) { mm = 'laugh'; soaked = 0.8; }
+    }
+    if (umb) {
+      armTo(Q, false, [Q.shoulder[0] + 9, Q.shoulder[1] + 5], -1);
+      XF.hand2Z = -7;
+    }
+    this.man.root.rotation.y = this.manYaw;
+    this.man.apply(P, XM);
+    this.woman.apply(Q, XF);
+    this.face(this.man, mm);
+    this.face(this.woman, mf);
+    this.cap.visible = capOn;
+    if (this.bucket.visible) placeInHand(this.bucket, this.man, 1, 0, this.bucketTip || 0);
+    this.umbrella.visible = umb;
+    if (umb) {
+      const h = this.woman.arm.f.hand.position;
+      this.umbrella.position.set(-62 + h.x * 0.92, 9 + h.y * 0.92, 4 + h.z * 0.92);
+      this.umbrella.rotation.set(0.08, 0, -0.1 + Math.sin(t * 2) * 0.04);
+    }
+    // Hair and flag in the wind of the ride.
+    const air = clamp((v * 30 + this.look.wind) / 60, 0.05, 1);
+    this.woman.pony.rotation.z = -(0.2 + air * 0.9 + Math.sin(t * 11) * 0.14 * air);
+    this.flag.shape((a, b) => [-106 + 1.8 - a * 26 * (0.55 + 0.45 * air), 73 - b * 14 - a * (1 - air) * 14, -26 + Math.sin(a * 5 - t * (6 + 12 * air)) * 3.4 * a]);
+
+    this.gulls(this.hull.localToWorld(V3(104, 47, 0)), mode === 'easy');
+    this.around(dt);
+    this.bodies(dt, [this.man, this.woman], soaked);
+  }
+
+  frame() {
+    const x = this.s - 2;
+    return { x, z: 0, y: SEA_Y + 52 + this.hop * 0.4, lz: 0, lo: x - 116, hi: x + 116 };
+  }
+}
+
+/** A piece of cloth over a grid, shaped anew in every frame. */
+class Cloth3D {
+  constructor(nx, ny, color) {
+    this.nx = nx;
+    this.ny = ny;
+    this.g = L3D.sheet(1, 1, nx, ny);
+    this.m = mesh(this.g, mat(color, { side: L3D.DOUBLE, rough: 0.75 }));
+    this.m.cull = false;
+    this.m.receiveShadow = false;
+  }
+
+  /** at(a, b) gives [x, y, z] for a, b in 0..1. */
+  shape(at) {
+    const p = this.g.attributes.position;
+    let i = 0;
+    for (let b = 0; b <= this.ny; b += 1) {
+      for (let a = 0; a <= this.nx; a += 1) { p.setXYZ(i, ...at(a / this.nx, b / this.ny)); i += 1; }
+    }
+    p.needsUpdate = true;
+    this.g.smoothNormals();
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Sailing in 3D: a dinghy under full sail. The wind comes from the
+ *  front right, so the boat heels away from the viewer and the sailor
+ *  leans out on the high side; in a gust he hangs far out. Sails fill,
+ *  flutter and are reefed by the wind of the forecast.
+ *  When the weather says no:
+ *    storm  sail reefed, jib down, a hard ride and a wave in the face
+ *    rain   he bails out the boat
+ *    cold   the penguin on its floe
+ *    heat   a bucket of sea water over the head
+ *    calm   slack sails; he yawns, then blows into the sail himself
+ * ------------------------------------------------------------------ */
+class SailScene3D extends WaterScene3D {
+  constructor(canvas) {
+    super(canvas, V3(65, 58, 520));
+    this.floeZ = 96;
+    this.speed = 120;
+    const o = {
+      x0: -96,
+      x1: 104,
+      beam: (f) => 33 * (f < 0.42 ? 0.78 + 0.22 * Math.sin((f / 0.42) * Math.PI * 0.5) : Math.max(0.03, Math.cos(((f - 0.42) / 0.58) * Math.PI * 0.5) ** 0.75)),
+      top: (f) => 23 + 9 * (f - 0.35) ** 2 * 2.2,
+      keel: (f) => (f < 0.5 ? -11 : -11 + 36 * ((f - 0.5) / 0.5) ** 2.6),
+      cock: [0.12, 0.58],
+      sideDeck: 9,
+      floor: 7,
+    };
+    this.o = o;
+    this.hull.add(boatHull('sail', o, { hull: '#1F4E86', stripe: '#F4F6F8', deck: '#C99B66', inside: '#E8DCC8', floor: '#B98F62', rim: '#8A5A34' }));
+    const alu = mat('#DCE3EA', { rough: 0.3, metal: 0.4 });
+    this.MX = 24;             // mast
+    this.H = 208;
+    const mast = mesh(tubeGeo(V3(this.MX, 6, 0), V3(this.MX, this.H + 14, 0), 2, 10, 1.3), alu);
+    this.hull.add(mast);
+    this.boom = mesh(geo('boom', () => { const g = L3D.tube(1.5, 1.5, 102, 8); g.rotateZ(Math.PI / 2); g.translate(-51, 0, 0); return g; }), alu);
+    this.boom.position.set(this.MX, 46, 0);
+    this.hull.add(this.boom);
+    // Wires.
+    const wire = mat('#8D99A6', { rough: 0.4, metal: 0.4 });
+    [[V3(this.MX, 168, 0), V3(100, 31, 0)], [V3(this.MX, 168, 0), V3(12, 23, 31)], [V3(this.MX, 168, 0), V3(12, 23, -31)], [V3(this.MX, 220, 0), V3(-94, 27, 0)]]
+      .forEach(([a, b]) => this.hull.add(mesh(tubeGeo(a, b, 0.3, 4), wire, false)));
+    this.main = new Cloth3D(12, 16, '#F7F9FB');
+    this.jib = new Cloth3D(8, 12, '#FF7A1A');
+    this.flag = new Cloth3D(7, 2, '#FF5F52');
+    [this.main, this.jib, this.flag].forEach((c) => this.hull.add(c.m));
+    // Rudder and tiller.
+    const rud = mesh(geo('rudder', () => L3D.box(12, 44, 2)), mat('#8A5A34', { rough: 0.6 }));
+    rud.position.set(-103, 6, 0);
+    this.hull.add(rud);
+    this.tiller = mesh(geo('tiller', () => { const g = L3D.tube(1, 1.2, 44, 8); g.rotateZ(Math.PI / 2); g.translate(22, 0, 0); return g; }), mat('#8A5A34', { rough: 0.6 }));
+    this.tiller.position.set(-98, 32, 0);
+    this.hull.add(this.tiller);
+    this.sheet = this.add(cordMesh('#E0453A', 0.55));
+    this.stick = this.add(cordMesh('#2A3445', 0.6));
+
+    this.seat = new L3D.Node();
+    this.seat.position.set(-52, 26, 24);
+    this.hull.add(this.seat);
+    this.man = new Person3D({ kind: 'man', hairStyle: 'short', shirt: '#E0453A', sleeves: 'long', pants: '#1B2A44', shoes: '#F4F7FA', hair: '#5A4030', brow: '#4A3426' });
+    this.seat.add(this.man.root);
+    const vest = mesh(geo('vest', () => L3D.lathe([[9.6, 7], [10.6, 10], [11, 16], [10.8, 21], [9.2, 24.6]], 26)), mat('#FFC107', { rough: 0.8, side: L3D.DOUBLE }));
+    vest.scale.set(0.72, 1, 1.02);
+    this.man.torso.add(vest);
+    this.cap = captainCap3D(this.man.headR);
+    this.man.head.add(this.cap);
+    this.man.body.add(this.bucket);
+    this.heel = 0;
+    this.fill = 1;
+    this.reef = 0;
+    this.hike = 0;
+  }
+
+  update(dt) {
+    const { t } = this;
+    const wind = clamp(this.look.wind || 0, 0, 60);
+    const calm = clamp(this.mood.calm || 0, 0, 1);
+    const f = wrap(this.s, 0, this.L) / this.L;
+    // Two gusts per round, a quiet stretch where the gull comes.
+    const gust = Math.max(hump(f, 0.16, 0.2, 0.32, 0.37), hump(f, 0.62, 0.66, 0.76, 0.82)) * this.pace;
+    const easy = f > 0.42 && f < 0.56 && this.pace > 0.3;
+    this.drive((1 + gust * 0.55) * this.speed * this.pace, dt, 45, 60);
+    this.gagClock(dt, this.vel < 10 && this.paceTarget < 0.02);
+    const { gag } = this;
+    const gt = this.gagT;
+    // In a dead calm his own breath moves the boat, a very little.
+    let blow = 0;
+    if (gag === 'calm') {
+      for (let i = 0; i < 3; i += 1) blow = Math.max(blow, hump(gt, 5.3 + i * 1.9, 5.7 + i * 1.9, 6.4 + i * 1.9, 6.9 + i * 1.9));
+    }
+    this.s += (this.vel + blow * 7) * dt;
+    if (this.s >= this.L) this.s -= this.L;
+    const v = this.vel / this.speed;
+    const storm = gag === 'wind';
+
+    // Heel, wave motion.
+    this.float(92, dt);
+    this.reef = lerp(this.reef, (this.mood.wind || 0) >= 1 ? 1 : 0, Math.min(1, dt * 1.5));
+    const idle = gag && gag !== 'wind' ? 0.25 : 1;
+    const heelT = (4 + wind * 0.42) * (1 - calm * 0.9) * idle * lerp(0.35, 1, clamp(Math.max(v, storm ? 1 : 0), 0, 1)) * (1 + gust * 0.7) * (1 - this.reef * 0.25);
+    this.heel = lerp(this.heel, heelT, Math.min(1, dt * 1.6));
+    const heel = this.heel + wobble(t * 0.9, 1) * (1 + wind * 0.06);
+    const rough = storm ? 1.7 : 1;
+    this.boat.position.set(this.s, this.fy + 2, 0);
+    this.boat.rotation.set(0, 0.1 + Math.sin(t * 0.4) * 0.03, this.fp * rough + v * 0.02);
+    this.hull.rotation.x = -heel * RAD - this.fr * 0.6;
+
+    // Sails: angle to lee (-z), belly from the wind, flutter.
+    const fillT = clamp((wind / 14) * (1 - calm * 0.95), 0.04, 1.25) * (idle < 1 ? 0.35 : 1);
+    this.fill = lerp(this.fill, Math.max(fillT, blow * 0.75), Math.min(1, dt * (blow ? 6 : 2)));
+    const fill = this.fill;
+    const slack = clamp(1 - fill * 1.4, 0, 1);
+    const ang = (lerp(5, 17, clamp(fill, 0, 1)) + slack * Math.sin(t * 0.9) * 9) * RAD;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    this.boom.rotation.y = -ang;
+    const top = lerp(this.H, 128, this.reef);
+    const flut = (a, b) => Math.sin(t * (9 + wind * 0.12) - a * 5 + b * 7) * (0.5 + wind * 0.025 + slack * 2.4 + (idle < 1 ? 1.4 : 0)) * a;
+    this.main.shape((a, b) => {
+      // Batten curve: the free edge stands out a little near the top.
+      const len = 98 * (1 - b) ** 0.82 + 5 * (1 - b);
+      const belly = (3 + 19 * fill) * Math.sin(Math.PI * Math.min(1, a ** 0.72)) * (1 - b * 0.75) + b * a * 10 * fill + flut(a, b);
+      const x = a * len;
+      return [this.MX - 2 - x * ca + belly * sa, 49 + b * (top - 49) - slack * a * 3, -x * sa - belly * ca];
+    });
+    const jd = 1 - this.reef;
+    this.jib.m.visible = jd > 0.06;
+    if (this.jib.m.visible) {
+      this.jib.shape((a, b) => {
+        // From the front wire (a = 0) back to the free edge.
+        const lx = lerp(97, this.MX + 5, b * jd);
+        const ly = lerp(34, 160, b * jd);
+        const len = 82 * (1 - b);
+        const belly = (3 + 15 * fill) * Math.sin(Math.PI * a) * (1 - b * 0.6) + flut(a, b + 0.3) * 0.8;
+        return [lx - a * len * 0.96, ly + a * (1 - b) * 5 - slack * a * 4, -a * len * 0.27 * (0.5 + 0.5 * fill) - belly];
+      });
+    }
+    const fa = clamp(wind / 25, 0.06, 1);
+    this.flag.shape((a, b) => [this.MX - a * 24 * (0.4 + 0.6 * fa), this.H + 14 - b * 9 - a * (1 - fa) * 15, -a * 7 * fa + Math.sin(a * 5 - t * (5 + 12 * fa)) * 2.6 * a]);
+
+    // Wake and spray.
+    if (v > 0.1) {
+      if (Math.random() < v * dt * 26) this.foam.emit(this.s - 100 + rnd(-6, 6), rnd(-10, 10), -8, rnd(-12, 12), rnd(5, 9), rnd(1.4, 2.2));
+      if (Math.random() < v * dt * 30) { const sd = Math.random() < 0.5 ? 1 : -1; this.foam.emit(this.s + 74, sd * 9, 0, sd * rnd(22, 38) * v, rnd(3.5, 7), rnd(1, 1.6)); }
+      if (Math.random() < (v * 9 + gust * 38) * dt) this.white.emit(V3(this.s + rnd(70, 96), this.fy + 6, rnd(-8, 12)), V3(this.vel * 0.4 + rnd(-30, 10), rnd(40, 95), rnd(-40, 50)), 0.8, rnd(0.9, 1.9), SEA_Y - 3);
+    }
+
+    // ----- sailor -----
+    const X = {};
+    const sway = Math.sin(t * 1.3) * 1.5;
+    let P = sitPose3(17, -8 - gust * 8 + sway, [21, 17]);
+    let yaw = 0.62;
+    let mouth = gust > 0.4 ? 'open' : 'smile';
+    let soaked = 0;
+    let tillerOn = true;
+    this.bucket.visible = false;
+    X.headYaw = -24;
+    const hikeT = clamp(heel - 5, 0, 32) * 1.25 * (gag && !storm ? 0 : 1);
+    this.hike = lerp(this.hike, hikeT, Math.min(1, dt * 2.5));
+    armTo(P, true, [P.shoulder[0] - 11, P.shoulder[1] + 19], 1);
+    X.handZ = 15;
+    armTo(P, false, [P.shoulder[0] + 17 + Math.sin(t * 2.1) * 2, P.shoulder[1] + 9], -1);
+    X.hand2Z = -5;
+    if (easy) {
+      // Waves over to the viewer.
+      const k = hump(f, 0.44, 0.45, 0.5, 0.51);
+      armTo(P, true, lerpPt(P.hand, [P.shoulder[0] + 6 + Math.sin(t * 9) * 4, P.shoulder[1] - 20], k), -1);
+      X.handZ = lerp(15, 18, k);
+      X.headYaw = lerp(-24, -88, k);
+      if (k > 0.3) { mouth = 'laugh'; tillerOn = false; }
+    }
+    const own = gag === 'rain' || gag === 'calm' || (gag === 'wind' && gt > 1.5) || (gag === 'hot' && gt > 3.4 && gt < 8.6);
+    const { reason, w } = moodBlend(this, this.mood, dt, !!gag && !own);
+    P = this.react(P, X, reason, w);
+    if (w > 0.4) tillerOn = false;
+    if (gag) mouth = 'frown';
+
+    if (storm) {
+      const hit = 7;
+      if (gt > hit && gt < hit + dt * 1.5) {
+        for (let i = 0; i < 60; i += 1) this.white.emit(V3(this.s + rnd(20, 100), SEA_Y + 14, rnd(20, 60)), V3(rnd(-210, -90), rnd(110, 200), rnd(-30, 20)), 1.2, rnd(1.6, 3.4), SEA_Y - 3);
+      }
+      if (gt > hit + 0.4) soaked = 1;
+      if (gt > hit + 0.3 && gt < hit + 2) { mouth = 'open'; P.headTilt = -14; }
+    }
+    if (gag === 'rain') {
+      const u = gt % 1.7;
+      const c = sitPose3(17, keyed([[0, 40], [0.35, 45], [0.8, 10], [1.05, 5], [1.3, 5], [1.7, 40]], u, lerp), [19, 12]);
+      const b = this.bail(this.man, u, [27, -8], [29, -42]);
+      armTo(c, true, b.hand, -1);
+      armTo(c, false, [b.hand[0] - 2, b.hand[1] + 1], -1);
+      P = blendTo(P, c, ramp(gt, 0, 0.5));
+      X.handZ = 4;
+      X.hand2Z = -3;
+      X.headYaw = 0;
+      this.bucketTip = b.tip;
+      soaked = 1;
+      tillerOn = false;
+    }
+    if (gag === 'cold') {
+      const near = hump(gt, 2.5, 3.5, 9.5, 10.5);
+      const l = this.man.body.worldToLocal(this.penguin.root.position.clone());
+      X.headYaw = lerp(X.headYaw, clamp(Math.atan2(-l.z, l.x) / RAD, -110, 110), near);
+      if (near > 0.5) mouth = 'open';
+    }
+    if (gag === 'hot') {
+      const c = hump(gt, 3.4, 4.2, 7.8, 8.6);
+      if (c > 0) {
+        const pour = hump(gt, 5, 5.5, 7.2, 7.8);
+        const h = sitPose3(17, -2, [21, 17]);
+        const hand = lerpPt([24, -20], [h.head[0] + 5, h.head[1] - 23], ramp(gt, 4, 5) * (1 - ramp(gt, 7.4, 8.2)));
+        armTo(h, true, hand, -1);
+        armTo(h, false, [hand[0] - 1, hand[1] + 1], -1);
+        P = blendTo(P, h, c);
+        X.handZ = 5;
+        X.hand2Z = -5;
+        this.bucket.visible = true;
+        this.bucketTip = pour * 2.5;
+        tillerOn = false;
+        if (pour > 0.6 && gt < 6.8) {
+          const at = this.man.head.localToWorld(V3(rnd(-4, 5), 12, rnd(-4, 4)));
+          for (let i = 0; i < 2; i += 1) this.drops.emit(at, V3(rnd(-26, 26), rnd(-10, 20), rnd(-20, 20)), 0.8, 1.5, at.y - 42);
+          soaked = 1;
+          mouth = 'open';
+        }
+      }
+      if (gt > 7 && gt < 10) { mouth = 'laugh'; soaked = 0.8; }
+    }
+    if (gag === 'calm') {
+      const yawn = hump(gt, 1, 1.7, 3.2, 3.9);
+      const up = ramp(gt, 4.4, 5.2) * (1 - ramp(gt, 11.2, 12));
+      mouth = yawn > 0.3 || blow > 0.2 ? 'open' : 'calm';
+      const c = sitPose3(17, -8, [21, 17]);
+      if (yawn > 0) {
+        c.headTilt = -16 * yawn;
+        armTo(c, true, lerpPt([14, -22], [c.head[0] + 9, c.head[1] + 5], yawn), -1);
+        X.handZ = 3;
+        X.eyes = 1 - yawn * 0.85;
+      }
+      if (up > 0) {
+        // Turns to the sail, takes a deep breath and blows.
+        const inh = Math.max(0, Math.sin(((gt - 4.6) / 1.9) * Math.PI * 2)) * (1 - blow);
+        bend(c, (-9 * inh + 13 * blow) * up);
+        c.headTilt = (-9 - 5 * inh) * up;
+        armTo(c, true, [c.head[0] + 7, c.head[1] + 5 - 1 * blow], -1);
+        armTo(c, false, [c.head[0] + 7, c.head[1] + 5], -1);
+        X.handZ = 6;
+        X.hand2Z = -6;
+        yaw = lerp(yaw, 0.5, up);
+        X.headYaw = lerp(-24, 6, up);
+        if (blow > 0.3 && Math.random() < dt * 26) {
+          const at = this.man.head.localToWorld(V3(11, -3, 0));
+          const to = this.man.head.localToWorld(V3(40, 2, 0)).sub(at).normalize();
+          this.world.puff(at, to.multiplyScalar(120), 1.1, 1, 0.75, '#FFFFFF');
+        }
+        this.man.setBlush(blow);
+      }
+      P = blendTo(P, c, ramp(gt, 0, 0.6) * (1 - ramp(gt, 12.3, 13)));
+      tillerOn = false;
+    }
+    this.seat.rotation.x = this.hike * RAD;
+    this.man.root.position.set(0, -17, 0);
+    this.man.root.rotation.y = yaw;
+    this.man.apply(P, X);
+    this.face(this.man, mouth, X.eyes);
+    if (this.bucket.visible) placeInHand(this.bucket, this.man, 1, 0, this.bucketTip || 0);
+
+    // Tiller with its stick, and the red sheet to the boom.
+    this.tiller.rotation.y = Math.sin(t * 0.8) * 0.12;
+    this.stick.visible = tillerOn;
+    if (tillerOn) boneTo(this.stick, this.tiller.localToWorld(V3(43, 0, 0)), this.man.arm.n.hand.getWorldPosition(V3()), 10);
+    const be = this.boom.localToWorld(V3(-76, 0, 0));
+    boneTo(this.sheet, be, tillerOn ? this.man.arm.f.hand.getWorldPosition(V3()) : this.hull.localToWorld(V3(-50, 9, 0)), 10);
+
+    this.gulls(this.hull.localToWorld(V3(-88, 32, 0)), easy);
+    this.around(dt);
+    this.bodies(dt, [this.man], soaked);
+  }
+
+  frame() {
+    const x = this.s + 2;
+    return { x, z: 0, y: SEA_Y + 106, lz: 0, lo: x - 100, hi: x + 100 };
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ *  Football in 3D: shots at a goal with a real keeper. Four attempts in
+ *  turns: goal into the corner, a save, the bar (and the ball comes back
+ *  onto his head), a goal over the wrong-footed keeper. Two friends at
+ *  the side line cheer.
+ *  When the weather says no:
+ *    storm  the wind brings his own shot back and carries the ball off
+ *    rain   he slips on the wet grass; the keeper has an umbrella
+ *    cold   a snowman keeps goal, the ball is frozen in a block of ice
+ *    heat   the ball melts, the keeper takes a nap
+ * ------------------------------------------------------------------ */
+const FB = { GX: 262, W: 92, H: 106, D: 48, R: 7.6, KICK: 1.55, FLY: 0.6, T: 7.4 };
+
+function football3D() {
+  const g = new L3D.Node();
+  g.add(blob('#F7F9FB', FB.R, FB.R, FB.R, { rough: 0.4 }));
+  const dark = mat('#14181F', { rough: 0.45 });
+  const G = (1 + Math.sqrt(5)) / 2;
+  [-1, 1].forEach((a) => [-G, G].forEach((b) => [[0, a, b], [a, b, 0], [b, 0, a]].forEach((c) => {
+    const m = blob('#14181F', 2.9, 2.9, 2.9, { material: dark, shadow: false, low: true });
+    m.position.set(...c).normalize().multiplyScalar(5.15);
+    g.add(m);
+  })));
+  return g;
+}
+
+class FootballScene3D extends Stage3D {
+  constructor(canvas) {
+    super(canvas, {
+      length: 2000,
+      style: 'lawn',
+      z0: -270,
+      z1: 200,
+      treeZ: -400,
+      height: () => 0,
+      beach: () => 0,
+      // Mown stripes.
+      paint: (x, z, c) => {
+        if (z < -262 || z > 196) return;
+        c.set(Math.floor(x / 80) % 2 ? '#4F9440' : '#3F8136');
+      },
+    }, V3(-70, 84, 400));
+    this.GAG = { wind: 12, rain: 12, cold: 12, hot: 12 };
+    this.u = 0;
+    this.shot = 0;
+    this.px = -96;
+    this.ph = 0;
+    this.kph = 0;
+    this.focus = 60;
+    this.confetti = new Confetti3D(this.world.scene, 60);
+    this._pitch();
+
+    this.man = new Person3D({ kind: 'man', hairStyle: 'short', shirt: '#E0453A', sleeves: 'short', pants: '#F2F6FB', legs: 'skin', shoes: '#11161D', hair: '#3A2A20', brow: '#3A2A20' });
+    this.add(this.man.root);
+    this._socks(this.man, '#E0453A');
+    this.keeper = new Person3D({ kind: 'man', hairStyle: 'short', shirt: '#FFC107', sleeves: 'long', pants: '#1B2230', shoes: '#F2F6FB', hair: '#A8743A', brow: '#7A5226' });
+    ['n', 'f'].forEach((s) => {
+      const gl = blob('#22E07A', 3.4, 4.2, 2.8, { rough: 0.6 });
+      gl.position.y = 0.8;
+      this.keeper.arm[s].hand.scale.set(1, 1, 1);
+      this.keeper.arm[s].hand.geometry = geo('no-hand', () => L3D.ball(0.1, 4, 3));
+      this.keeper.arm[s].hand.add(gl);
+    });
+    this.kRoll = this.add(new L3D.Node());
+    this.kRoll.add(this.keeper.root);
+    this.ball = this.add(football3D());
+    this.umbrella = PROPS.umbrella();
+    this.umbrella.visible = false;
+    this.keeper.body.add(this.umbrella);
+    this.snowman = this.add(snowman3D());
+    this.snowman.visible = false;
+    this.ice = this.add(mesh(geo('ice-cube', () => L3D.box(22, 21, 22)), mat('#BFE6FF', { rough: 0.08, metal: 0.1, opacity: 0.55 }), false));
+    this.ice.visible = false;
+    this.puddle = this.add(PROPS.puddle());
+    this.puddle.scale.set(34, 1, 18);
+    this.puddle.position.set(-30, 0.6, 2);
+    this.puddle.visible = false;
+    this.stars = [0, 1, 2].map(() => { const s = textSprite('★', '#FFC107'); s.visible = false; this.add(s); s.scale.setScalar(8); return s; });
+
+    // Two friends at the side line.
+    this.fans = [
+      new Person3D({ kind: 'woman', shirt: '#3D8BFF', pants: '#2A3445', shoes: '#F2F6FB', hair: '#6B3A1E', brow: '#4A2A16', sleeves: 'short', scale: 0.92 }),
+      new Person3D({ kind: 'man', hairStyle: 'short', shirt: '#22A85A', pants: '#3A4A66', shoes: '#5A3A22', hair: '#8A6A4A', brow: '#5E4E40', sleeves: 'long' }),
+    ];
+    this.fans.forEach((p, i) => { p.root.position.set(136 + i * 40, 0, -212); p.root.rotation.y = -1.25 - i * 0.15; this.add(p.root); });
+  }
+
+  _socks(rig, color) {
+    ['n', 'f'].forEach((s) => {
+      const k = mesh(geo('sock', () => { const c = L3D.capsule(3.35, 11, 5, 14); c.translate(0, 4.5, 0); return c; }), mat(color, { rough: 0.9 }));
+      rig.leg[s].shin.add(k);
+    });
+  }
+
+  /** Lines, goal with net, boards and flood lights. */
+  _pitch() {
+    const { GX, W, H, D } = FB;
+    const white = mat('#F4F7FA', { rough: 0.7 });
+    const line = (w, d, x, z) => { const m = this.add(mesh(L3D.box(w, 0.5, d), white)); m.castShadow = false; m.position.set(x, 0.35, z); };
+    line(5, 425, GX, -22);
+    line(1900, 5, 0, -235);
+    line(150, 5, GX - 75, -140);
+    line(150, 5, GX - 75, 140);
+    line(5, 285, GX - 150, 0);
+    const spot = this.add(mesh(geo('spot', () => L3D.tube(5, 5, 0.5, 20)), white, false));
+    spot.position.set(0, 0.35, 0);
+
+    const g = new L3D.Node();
+    const bar = (a, b, r = 2.6) => g.add(mesh(tubeGeo(a, b, r, 12), white));
+    bar(V3(GX, 0, -W), V3(GX, H, -W));
+    bar(V3(GX, 0, W), V3(GX, H, W));
+    bar(V3(GX, H, -W - 2.6), V3(GX, H, W + 2.6));
+    [-W, W].forEach((z) => {
+      bar(V3(GX, H, z), V3(GX + D * 0.45, H, z), 1.2);
+      bar(V3(GX + D * 0.45, H, z), V3(GX + D, 1, z), 1.2);
+      bar(V3(GX + D, 1, z), V3(GX, 1, z), 1.2);
+    });
+    bar(V3(GX + D, 1, -W), V3(GX + D, 1, W), 1.2);
+    this.add(g);
+    // Net as lines: roof and back in one sheet (a: along z, b: down), and
+    // the two sides. The back can bulge where the ball hits it.
+    const back = (a, b) => {
+      const z = lerp(-W, W, a);
+      if (b < 0.2) return [GX + D * 0.45 * (b / 0.2), H, z];
+      const k = (b - 0.2) / 0.8;
+      return [GX + D * (0.45 + 0.55 * k), H * (1 - k), z];
+    };
+    const na = 24;
+    const nb = 16;
+    this.netAt = [];
+    const seg = (p, q) => this.netAt.push(p, q);
+    for (let i = 0; i <= na; i += 1) for (let j = 0; j < nb; j += 1) seg(back(i / na, j / nb), back(i / na, (j + 1) / nb));
+    for (let j = 0; j <= nb; j += 1) for (let i = 0; i < na; i += 1) seg(back(i / na, j / nb), back((i + 1) / na, j / nb));
+    [-W, W].forEach((z) => {
+      for (let i = 0; i <= 13; i += 1) {
+        const y = (H * i) / 13;
+        seg([GX, y, z], [GX + D * (1 - 0.55 * (y / H)), y, z]);
+      }
+      for (let i = 1; i <= 5; i += 1) {
+        const x = GX + (D * i) / 6;
+        seg([x, 0, z], [x, Math.min(H, (H * (1 - i / 6)) / 0.55), z]);
+      }
+    });
+    this.netGeo = new L3D.Geometry().put('position', this.netAt.flat());
+    const net = this.add(new L3D.Strokes(this.netGeo, L3D.plain({ color: '#F4F7FA', transparent: true, opacity: 0.6, depthWrite: false })));
+    net.cull = false;
+
+    // Boards along the side line.
+    const cols = ['#FF7A1A', '#3D8BFF', '#22A85A', '#E0453A', '#FFC107', '#1F3A5F'];
+    for (let i = -7; i <= 7; i += 1) {
+      const b = this.add(mesh(geo('board', () => L3D.box(116, 26, 3)), mat(cols[(i + 12) % 6], { rough: 0.6 })));
+      b.position.set(i * 120 + 40, 14, -262);
+      const s = this.add(mesh(geo('board-s', () => L3D.box(88, 4, 0.6)), white, false));
+      s.position.set(i * 120 + 40, 14, -260);
+    }
+    [-250, 430].forEach((x) => {
+      const p = this.add(mesh(tubeGeo(V3(x, 0, -320), V3(x, 330, -320), 5, 10, 3.4), mat('#8D99A6', { rough: 0.5, metal: 0.3 })));
+      p.castShadow = false;
+      const h = this.add(mesh(geo('flood', () => L3D.box(76, 34, 6)), mat('#2A3445', { rough: 0.6 })));
+      h.position.set(x, 345, -318);
+      for (let i = 0; i < 8; i += 1) {
+        const l = this.add(blob('#FFF3CF', 6.5, 6.5, 3, { shadow: false, emissive: '#FFF0C0', emissiveIntensity: 0.7 }));
+        l.position.set(x - 27 + (i % 4) * 18, 337 + Math.floor(i / 4) * 16, -313);
+      }
+    });
+  }
+
+  /** The net gives way by k around a point (y, z). */
+  _bulge(k, y, z) {
+    if (k <= 0 && !this.bulged) return;
+    this.bulged = k > 0;
+    const p = this.netGeo.attributes.position;
+    this.netAt.forEach((q, i) => {
+      const f = q[0] > FB.GX + 5 && Math.abs(q[2]) < FB.W ? Math.exp(-((q[1] - y) ** 2 + (q[2] - z) ** 2) / 900) : 0;
+      p.setXYZ(i, q[0] + k * f, q[1], q[2]);
+    });
+    p.needsUpdate = true;
+  }
+
+  /** Run-up, shot and follow-through; h seconds after the kick. */
+  _kick(P, h) {
+    const w = hump(h, -0.42, -0.18, 0.4, 0.75);
+    if (w <= 0) return P;
+    const K = standPose3();
+    const lean = keyed([[-0.4, 6], [-0.12, -8], [0, 2], [0.18, -13], [0.5, 0]], h, lerp);
+    bend(K, lean);
+    K.ankle = keyed([[-0.4, [-6, -6]], [-0.14, [-29, -25]], [0, [12, -5]], [0.16, [31, -26]], [0.5, [6, -4]]], h, lerpPt);
+    K.footAng = keyed([[-0.4, 10], [-0.14, 60], [0, 26], [0.16, -20], [0.5, 0]], h, lerp);
+    K.ankle2 = [2, -3];
+    K.hip = [1, -STAND_HIP + 1.4];
+    K.knee = kneeOf(K.hip, K.ankle);
+    K.knee2 = kneeOf(K.hip, K.ankle2);
+    const s = keyed([[-0.4, 0], [-0.14, 1], [0.16, -1], [0.5, 0]], h, lerp);
+    armTo(K, true, [K.shoulder[0] + 12 * s, K.shoulder[1] + 21 - 5 * Math.abs(s)], s > 0 ? -1 : 1);
+    armTo(K, false, [K.shoulder[0] - 15 * s, K.shoulder[1] + 18 - 7 * Math.abs(s)], s > 0 ? 1 : -1);
+    return blendTo(P, K, w);
+  }
+
+  _walkTo(rate, dt) {
+    // Pose from how fast he really moves, running or walking.
+    const sp = Math.abs(rate);
+    const run = sp > 62;
+    const g = run ? GAITS.run : GAITS.walk;
+    const amp = run ? clamp(0.6 + sp / 260, 0.6, 1.1) : clamp(0.62 + sp / 110, 0.62, 1);
+    this.ph += (sp * dt) / strideOf(g, amp);
+    return gaitPose(g, this.ph, amp, clamp(sp / (run ? 25 : 14), 0, 1));
+  }
+
+  update(dt) {
+    const { t } = this;
+    const { GX, H, R, KICK, FLY } = FB;
+    this.gagClock(dt, this.pace < 0.04 && this.paceTarget < 0.02);
+    const { gag } = this;
+    const gt = this.gagT;
+    if (gag) this.u = 0; else this.u += dt * this.pace;
+    if (this.u >= FB.T) { this.u -= FB.T; this.shot = (this.shot + 1) % 4; this.cheered = false; }
+    const { u } = this;
+    const kind = ['goal', 'save', 'bar', 'chip'][this.shot];
+    const goal = kind === 'goal' || kind === 'chip';
+    const wind = clamp(this.look.wind, 0, 50);
+    const h = u - KICK;
+
+    // ----- ball -----
+    const target = { goal: [GX + 40, 62, 62], save: [GX - 16, 52, -58], bar: [GX - 2, H + 2, 14], chip: [GX + 38, 84, -46] }[kind];
+    const arc = { goal: 14, save: 16, bar: 12, chip: 62 }[kind];
+    const fly = kind === 'chip' ? FLY * 1.7 : FLY;
+    const from = [0, R, 0];
+    let b = from.slice();
+    let spin = 0;
+    let bulge = 0;
+    if (h > 0 && h <= fly) {
+      const f = h / fly;
+      b = [0, 1, 2].map((i) => lerp(from[i], target[i], f));
+      b[1] += Math.sin(f * Math.PI) * arc;
+      b[2] += Math.sin(f * Math.PI) * (kind === 'goal' ? -22 : 8);
+      spin = -f * 13;
+    } else if (h > fly) {
+      const q = h - fly;
+      if (goal) {
+        const f = clamp(q / 0.62, 0, 1);
+        b = [target[0] + 10 * Math.sin(Math.min(1, q * 3) * Math.PI) - 8 * f, Math.max(R, target[1] * (1 - f * f) + R * f), target[2]];
+        if (q > 0.62) b[1] = R + Math.abs(Math.sin((q - 0.62) * 7)) * 11 * Math.exp(-(q - 0.62) * 3);
+        bulge = Math.exp(-q * 3.4) * Math.cos(q * 8) * 19;
+        spin = -13 - f * 3;
+      } else if (kind === 'bar') {
+        const f = clamp(q / 0.95, 0, 1);
+        const top = [-3, 96, 0];
+        b = [lerp(target[0], top[0], f), lerp(target[1], top[1], f) + Math.sin(f * Math.PI) * 58, lerp(target[2], top[2], f)];
+        spin = -13 + f * 16;
+        if (q > 0.95) {
+          const g = q - 0.95;
+          b = [-3 + 26 * Math.min(g, 1.2), 96 + 46 * g - 170 * g * g, 9 * g];
+          if (b[1] < R) b = [-3 + 26 * Math.min(g, 1.2), R + Math.abs(Math.sin((g - 0.88) * 6)) * 9 * Math.exp(-(g - 0.88) * 3), 9 * Math.min(g, 1)];
+        }
+      }
+    }
+    // Back to the spot before the next shot: rolls in from where it is.
+    const back = ramp(u, 5.3, 6.7);
+
+    // ----- keeper -----
+    const KP = sitReady(t, this.pace);
+    const KX = {};
+    let kz = Math.sin(t * 1.7) * 9 * (gag ? 0 : 1);
+    let roll = 0;
+    let ky = 0;
+    let km = 'calm';
+    const dive = hump(h, 0.12, 0.55, 1.9, 2.8);
+    if (dive > 0 && kind !== 'bar') {
+      const sd = { goal: -1, save: -1, chip: 1 }[kind];
+      const K = standPose3(4);
+      armTo(K, true, [K.head[0] + 3, K.head[1] - 19], -1);
+      armTo(K, false, [K.head[0] + 3, K.head[1] - 19], -1);
+      K.ankle = [4, -5];
+      K.ankle2 = [-7, -10];
+      K.knee = kneeOf(K.hip, K.ankle);
+      K.knee2 = kneeOf(K.hip, K.ankle2);
+      K.footAng = 24;
+      K.footAng2 = 38;
+      Object.assign(KP, blendTo(KP, K, Math.min(1, dive * 1.4)));
+      KX.handZ = lerp(SHO_W, 4.5, dive);
+      KX.hand2Z = lerp(-SHO_W, -4.5, dive);
+      const air = Math.sin(clamp((h - 0.12) / 0.75, 0, 1) * Math.PI);
+      roll = sd * dive * 1.32;
+      kz = lerp(kz, sd * -2, dive) + 0;
+      kz = lerp(kz, sd * 6, dive);
+      ky = air * 24 + dive * 9;
+      km = 'open';
+    }
+    if (kind === 'bar' && h > 0.1 && h < 3.4) {
+      // Only looks after it, then laughs.
+      armTo(KP, true, [KP.head[0] + 6, KP.head[1] - 14], -1);
+      km = h > 1.7 ? 'laugh' : 'open';
+    }
+    if (kind === 'save' && h > fly) {
+      // The keeper holds the ball in his gloves until he rolls it out.
+      this.holdBall = u < 5.2;
+      km = 'laugh';
+    } else this.holdBall = false;
+    if (goal && h > 1.6 && h < 4.2) km = 'frown';
+
+    // ----- player -----
+    const reset = -96;
+    const paths = {
+      goal: [[0, reset], [0.45, reset], [KICK, -13], [1.95, -4], [3.1, 78, 1], [3.9, 78], [6.9, reset, 1], [7.4, reset]],
+      save: [[0, reset], [0.45, reset], [KICK, -13], [1.95, -4], [4.2, -4], [6.8, reset, 1], [7.4, reset]],
+    };
+    const path = goal ? paths.goal : paths.save;
+    let px = keyAt(path, u);
+    const rate = gag ? 0 : ((keyAt(path, u + 0.02) - keyAt(path, u - 0.02)) / 0.04) * this.pace;
+    const backW = goal ? hump(u, 3.75, 4.15, 6.85, 7.25) : hump(u, 4.1, 4.5, 6.75, 7.2);
+    let yaw = -Math.PI * backW;
+    let P = this._walkTo(rate, dt);
+    const X = {};
+    let mouth = 'smile';
+    let jump = 0;
+    let roll2 = 0;
+    P = this._kick(P, gag ? 9 : h);
+    let cheer = 0;
+    if (goal) cheer = hump(h, fly + 0.1, fly + 0.4, 2.2, 2.6);
+    if (cheer > 0) {
+      const C = clonePose(P);
+      const w = Math.sin(t * 11) * 2;
+      armTo(C, true, [C.head[0] + w, C.head[1] - 18], -1);
+      armTo(C, false, [C.head[0] - w, C.head[1] - 18], -1);
+      P = blendTo(P, C, cheer);
+      X.handZ = lerp(SHO_W, 17, cheer);
+      X.hand2Z = lerp(-SHO_W, -17, cheer);
+      const j = clamp((h - 1.65) / 0.62, 0, 1);
+      jump = Math.sin(j * Math.PI) * 25;
+      mouth = 'laugh';
+    }
+    let dizzy = 0;
+    if (!goal && h > fly) {
+      const bonk = fly + 0.95;
+      if (kind === 'save') {
+        const k = hump(h, 0.7, 1.1, 2.4, 2.8);
+        const C = clonePose(P);
+        armTo(C, true, [C.head[0] + 1, C.head[1] - 7], -1);
+        armTo(C, false, [C.head[0] - 1, C.head[1] - 7], 1);
+        C.headTilt = 8;
+        P = blendTo(P, C, k);
+        X.handZ = lerp(SHO_W, 7, k);
+        X.hand2Z = lerp(-SHO_W, -7, k);
+        mouth = 'frown';
+      } else {
+        mouth = h < bonk ? 'open' : 'frown';
+        dizzy = hump(h, bonk, bonk + 0.15, bonk + 1.7, bonk + 2.1);
+        if (h < bonk) P.headTilt = -20 * ramp(h, 0.7, 1.2);
+        if (dizzy > 0) {
+          const C = standPose3(Math.sin(t * 5) * 6);
+          C.hip = [0, -STAND_HIP + 6 + Math.sin(t * 5) * 2];
+          C.knee = kneeOf(C.hip, C.ankle);
+          C.knee2 = kneeOf(C.hip, C.ankle2);
+          armTo(C, true, [C.head[0] + 1, C.head[1] - 7], -1);
+          C.headTilt = 10 + Math.sin(t * 6) * 9;
+          P = blendTo(P, C, dizzy);
+          X.handZ = lerp(SHO_W, 5, dizzy);
+          roll2 = Math.sin(t * 4.2) * 0.08 * dizzy;
+        }
+      }
+    }
+    if (!this.cheered && goal && h > fly) {
+      this.cheered = true;
+      this.confetti.burst(V3(156, 74, -200), 80, 150);
+    }
+
+    // ----- comedy when the weather says no -----
+    let ballOn = true;
+    let squash = 1;
+    let snow = false;
+    let iced = false;
+    let umb = false;
+    let soaked = 0;
+    let own = false;
+    this.puddle.visible = gag === 'rain';
+    if (gag) {
+      px = lerp(-16, -16, 1);
+      b = [0, R, 0];
+      mouth = 'frown';
+      if (gag === 'wind') {
+        const k = gt - 2.4;
+        own = gt > 1.6 && gt < 3.2;
+        if (own) P = this._kick(P, k);
+        if (k > 0) {
+          if (k < 1.5) {
+            // Out, stopped by the wind, and back against his head.
+            const f = k / 1.5;
+            b = [Math.sin(f * Math.PI) * 150 - 13 * f, lerp(R, 92, f) + Math.sin(f * Math.PI) * 46, 0];
+          } else if (k < 5) {
+            const g = k - 1.5;
+            const y = 92 + 60 * g - 165 * g * g;
+            b = [-13 - 30 * g - 30 * g * g, y > R ? y : R + Math.abs(Math.sin(g * 6)) * 9 * Math.exp(-g), 8 * g];
+          } else {
+            // Blown once around the world: it comes back from the other side.
+            const f = clamp((k - 6.4) / 2.6, 0, 1);
+            b = [lerp(520, 0, 1 - (1 - f) ** 2), R + Math.abs(Math.sin(f * 14)) * 16 * (1 - f), 0];
+            ballOn = k > 6.4;
+          }
+          spin = b[0] / -R;
+        }
+        dizzy = hump(k, 1.5, 1.6, 3.2, 3.7);
+        if (k > 0.5 && k < 1.6) mouth = 'open';
+        if (dizzy > 0) {
+          own = true;
+          const C = standPose3(-9 + Math.sin(t * 5) * 5);
+          armTo(C, true, [C.head[0] + 2, C.head[1] - 7], -1);
+          C.headTilt = 8 * Math.sin(t * 6);
+          P = blendTo(P, C, dizzy);
+          X.handZ = lerp(SHO_W, 5, dizzy);
+          mouth = 'open';
+        }
+        if (k > 3 && k < 5) X.headYaw = 150 * hump(k, 3, 3.4, 4.6, 5);
+      } else if (gag === 'rain') {
+        // Run-up, slip, slide on the seat through the puddle.
+        own = gt > 1.2 && gt < 9.4;
+        const keys = [[0, -120], [1.4, -120], [2.5, -42], [3.6, -14, 1], [8, -14], [9, -14], [11.2, -120, 1], [12, -120]];
+        px = keyAt(keys, gt);
+        const rv = (keyAt(keys, gt + 0.02) - keyAt(keys, gt - 0.02)) / 0.04;
+        const fall = ramp(gt, 2.45, 2.85) * (1 - ramp(gt, 8, 8.9));
+        if (gt > 1.4 && gt < 2.9) P = this._walkTo(rv, dt);
+        if (gt > 9) { P = this._walkTo(rv, dt); yaw = -Math.PI * hump(gt, 8.9, 9.3, 11.3, 11.9); own = gt < 11.4; }
+        if (fall > 0) {
+          const S = sitPose3(9.4, -20 + (gt < 3.6 ? -16 : 0), [32, 27]);
+          S.ankle[1] -= 16 * hump(gt, 2.5, 2.8, 3.3, 3.8);
+          S.ankle2[1] -= 11 * hump(gt, 2.5, 2.8, 3.3, 3.8);
+          S.knee = kneeOf(S.hip, S.ankle, true);
+          S.knee2 = kneeOf(S.hip, S.ankle2, true);
+          armTo(S, true, gt < 3.7 ? [-15, -26] : [-13, -2], 1);
+          armTo(S, false, gt < 3.7 ? [-9, -33] : [-12, -2], 1);
+          P = blendTo(P, S, fall);
+          jump = Math.sin(ramp(gt, 2.45, 2.85) * Math.PI) * 9 * (gt < 3 ? 1 : 0);
+          X.handZ = 15;
+          X.hand2Z = -15;
+          mouth = gt < 4 ? 'open' : 'frown';
+          if (gt > 2.7 && gt < 3.6 && Math.random() < dt * 60) this.splash(V3(px + rnd(-6, 26), 3, rnd(-9, 12)), 3, 90, 110, 1.4, 0);
+          if (gt > 4.2) X.headYaw = -70 * hump(gt, 4.4, 4.9, 6.4, 6.9);
+        }
+        soaked = gt > 2.8 ? 1 : 0.4;
+        umb = true;
+        km = gt > 2.9 && gt < 8 ? 'laugh' : 'smile';
+      } else if (gag === 'cold') {
+        snow = true;
+        iced = true;
+        px = -18;
+        // Pokes the block with his toes. Ouch.
+        const poke = hump(gt, 4.4, 4.7, 5, 5.2);
+        const hop = hump(gt, 5.2, 5.5, 8.2, 8.7);
+        own = gt > 4.2 && gt < 8.8;
+        if (poke > 0) {
+          const C = clonePose(P);
+          C.ankle = [13, -7];
+          C.knee = kneeOf(C.hip, C.ankle);
+          P = blendTo(P, C, poke);
+        }
+        if (hop > 0) {
+          const C = standPose3(8);
+          C.ankle = [13, -31];
+          C.knee = kneeOf(C.hip, C.ankle, true);
+          C.footAng = -10;
+          armTo(C, true, [12, -34], -1);
+          armTo(C, false, [13, -33], -1);
+          P = blendTo(P, C, hop);
+          X.handZ = lerp(SHO_W, 6, hop);
+          X.hand2Z = lerp(-SHO_W, 2, hop);
+          jump = Math.abs(Math.sin(t * 8)) * 7 * hop;
+          px -= hop * 8;
+          mouth = 'open';
+        }
+      } else if (gag === 'hot') {
+        const melt = ramp(gt, 2, 6.5) * (1 - ramp(gt, 11.2, 12));
+        squash = lerp(1, 0.13, melt);
+        X.headYaw = 0;
+        own = gt > 4.4 && gt < 8.4;
+        const k = hump(gt, 4.4, 5, 7.8, 8.4);
+        if (k > 0) {
+          const C = standPose3();
+          bend(C, 34);
+          C.headTilt = 32;
+          armTo(C, true, [7, -25], -1);
+          armTo(C, false, [6, -25], -1);
+          P = blendTo(P, C, k);
+          X.handZ = HIP_W + 1;
+          X.hand2Z = -HIP_W - 1;
+          mouth = 'open';
+        }
+      }
+    }
+    const { reason, w } = moodBlend(this, this.mood, dt, !!gag && !own);
+    P = this.react(P, X, reason, w, { step: reason === 'cold' || reason === 'rain' ? 5 : 0 });
+
+    // Place the ball.
+    if (this.holdBall) {
+      const a = this.keeper.arm.n.hand.getWorldPosition(V3());
+      const c = this.keeper.arm.f.hand.getWorldPosition(V3());
+      const m = a.add(c).multiplyScalar(0.5);
+      b = [m.x - 4, Math.max(R, m.y), m.z];
+      this.heldAt = b.slice();
+    }
+    if (!gag && back > 0) {
+      const s = kind === 'save' ? this.heldAt || target : [b[0], R, b[2]];
+      b = [lerp(s[0], 0, back), lerp(Math.max(R, s[1]), R, Math.min(1, back * 3)), lerp(s[2], 0, back)];
+      spin = back * 34;
+    }
+    this.ball.visible = ballOn;
+    const sq = 1 / Math.sqrt(squash);
+    this.ball.position.set(b[0], squash < 1 ? R * squash : b[1], b[2]);
+    this.ball.scale.set(sq, squash, sq);
+    this.ball.rotation.set(0, 0, squash < 0.99 ? 0 : spin);
+    const contact = Math.max(0, h - fly);
+    this._bulge(goal && h > fly && contact < 1.6 ? Math.max(-4, bulge) : 0, target[1], target[2]);
+    this.ice.visible = iced;
+    this.ice.position.set(0, 10.6, 0);
+
+    // Place the player.
+    this.px = px;
+    this.man.root.position.set(px, jump, -4);
+    this.man.root.rotation.set(roll2, yaw, 0);
+    this.man.apply(P, X);
+    this.face(this.man, mouth);
+    this.stars.forEach((s, i) => {
+      s.visible = dizzy > 0.2;
+      const a = t * 5 + (i * Math.PI * 2) / 3;
+      const hp = this.man.head.getWorldPosition(V3());
+      s.position.set(hp.x + Math.cos(a) * 13, hp.y + 13, hp.z + Math.sin(a) * 13);
+    });
+
+    // Place the keeper (or the snowman).
+    this.snowman.visible = snow;
+    this.snowman.position.set(GX - 14, 0, 0);
+    this.snowman.rotation.y = Math.PI + Math.sin(t * 0.7) * 0.06;
+    this.kRoll.visible = !snow;
+    let K = KP;
+    this.kRoll.position.set(GX - 14, ky, kz);
+    this.kRoll.rotation.x = roll;
+    this.keeper.root.rotation.y = Math.PI;
+    if (gag === 'hot') {
+      // Flat on his back in the goal, hands behind the head.
+      const n = ramp(gt, 1.2, 2.2) * (1 - ramp(gt, 11, 12));
+      K = standPose3();
+      armTo(K, true, [K.head[0] - 5, K.head[1] + 1], 1);
+      armTo(K, false, [K.head[0] - 5, K.head[1] + 1], 1);
+      K.ankle = [9, -11];
+      K.knee = kneeOf(K.hip, K.ankle);
+      KX.handZ = 7;
+      KX.hand2Z = -7;
+      this.kRoll.rotation.x = 1.5 * n;
+      this.kRoll.position.set(GX - 14, 9 * n, lerp(0, -36, n));
+      km = 'open';
+      KX.eyes = 0.08;
+    } else if (gag === 'wind') {
+      KX.handZ = 4;
+      K = blendTo(KP, reactionPose(standPose3(), 'wind', t + 2, { arm: [14, 13] }), 1);
+    } else if (umb) {
+      K = standPose3();
+      armTo(K, true, [K.shoulder[0] + 8, K.shoulder[1] + 5], -1);
+      KX.handZ = 7;
+    }
+    this.keeper.apply(K, KX);
+    this.face(this.keeper, km, KX.eyes);
+    this.umbrella.visible = umb;
+    if (umb) placeInHand(this.umbrella, this.keeper, 0, 0, 0);
+
+    // The friends: jump and wave after a goal, otherwise just watch.
+    this.fans.forEach((p, i) => {
+      const c = goal && !gag ? hump(h, fly + 0.1 * i, fly + 0.3, 3.4, 3.9) : 0;
+      const A = standPose3();
+      const Xf = {};
+      const wv = Math.sin(t * 12 + i) * 3;
+      if (c > 0) {
+        armTo(A, true, lerpPt(A.hand, [A.head[0] + wv, A.head[1] - 16], c), -1);
+        armTo(A, false, lerpPt(A.hand2, [A.head[0] - wv, A.head[1] - 16], c), -1);
+        Xf.handZ = 14;
+        Xf.hand2Z = -14;
+      }
+      const G = this.react(A, Xf, gag && gag !== 'rain' ? reason : null, w, { seed: 3 + i * 2 });
+      p.root.visible = gag !== 'rain' && gag !== 'cold';
+      p.root.position.y = c * Math.abs(Math.sin(t * 7 + i * 1.2)) * 14;
+      p.apply(G, Xf);
+      this.face(p, c > 0.2 ? 'laugh' : gag ? 'frown' : kind === 'bar' && h > 1.5 && h < 3 ? 'laugh' : 'smile');
+    });
+    this.confetti.step(dt, wind, 0);
+    if (Math.abs(rate) > 60 && this.look.rain > 0.1 && !this.look.snow && Math.random() < dt * 12) this.splash(V3(px, 1, 0), 2, 30, 50, 0.8);
+    this.bodies(dt, [this.man, this.keeper], soaked);
+
+    // Where to look: between player, ball and goal.
+    let fx = keyed([[0, 40], [KICK, 82], [KICK + fly, 158], [3.6, kind === 'bar' ? 70 : 150], [5.4, 90], [FB.T, 40]], u, lerp);
+    if (gag) fx = { wind: 40, rain: 40 + (gt > 4.2 && gt < 7 ? 70 : 0), cold: 70 + 60 * hump(gt, 0.8, 1.8, 3, 4), hot: 40 + 90 * hump(gt, 8.4, 9.2, 10.6, 11.4) }[gag];
+    this.focus = lerp(this.focus, fx, Math.min(1, dt * 2.6));
+  }
+
+  frame() {
+    return { x: this.focus, z: -10, y: 56, lz: -10, lo: this.focus - 88, hi: this.focus + 88 };
+  }
+}
+
+/** The keeper's ready stance: knees bent, hands out, on his toes. */
+function sitReady(t, k) {
+  const P = standPose3();
+  const b = Math.abs(Math.sin(t * 4)) * 2 * k;
+  P.hip = [-3, -STAND_HIP + 6 + b];
+  P.shoulder = rotAround([-3, P.hip[1] - LEG.torso], P.hip, 17);
+  P.head = rotAround([-1.6, P.hip[1] - LEG.torso - 10.5], P.hip, 12);
+  P.ankle = [2, -3];
+  P.ankle2 = [-1, -3];
+  P.knee = kneeOf(P.hip, P.ankle);
+  P.knee2 = kneeOf(P.hip, P.ankle2);
+  armTo(P, true, [P.shoulder[0] + 15, P.shoulder[1] + 11], -1);
+  armTo(P, false, [P.shoulder[0] + 15, P.shoulder[1] + 11], -1);
+  return P;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Grilling in 3D: a whole round in the garden, about 40 seconds at full
+ *  pace. The cook puts the lid on the table, lays three steaks on the
+ *  grate, turns them, serves them and closes the grill, while his guest
+ *  waits in her chair. And the dog has an eye on the top steak.
+ *  When the weather says no:
+ *    storm  hat and parasol fly off; he holds on to the grill and
+ *           flutters in the wind like a flag
+ *    rain   the umbrella goes over the grill, not over the cook
+ *    cold   he warms his hands, then his back, until it smokes
+ *    heat   the bottle over the head, and it steams
+ * ------------------------------------------------------------------ */
+class GrillScene3D extends Stage3D {
+  constructor(canvas) {
+    super(canvas, {
+      length: 2000,
+      style: 'lawn',
+      z0: -230,
+      z1: 120,
+      treeZ: -360,
+      height: () => 0,
+      beach: () => 0,
+      clear: (x, z) => z > -330 && z < 60,
+    }, V3(40, 92, 322));
+    this.GAG = { wind: 13, rain: 11, cold: 12, hot: 11 };
+    this._garden();
+    this._grill();
+    this._story();
+
+    this.cook = new Person3D({ kind: 'man', hairStyle: 'short', shirt: '#F2F6FB', sleeves: 'long', pants: '#2A3445', shoes: '#11161D', hair: '#5A4030', brow: '#4A3426' });
+    this.add(this.cook.root);
+    const orange = mat('#FF7A1A', { rough: 0.85, side: L3D.DOUBLE });
+    const wrapAround = (key, y0, y1, w0, w1, r) => mesh(geo(key, () => L3D.gridShape(16, 4, (i, j) => {
+      const a = (0.5 - i / 16) * lerp(w0, w1, j / 4);
+      return [Math.cos(a) * r * 0.69, lerp(y0, y1, j / 4), Math.sin(a) * r, 1, 0, 0];
+    }).smoothNormals()), orange);
+    this.cook.torso.add(wrapAround('bib', 0, 18.5, 2.7, 1.5, 10.6));
+    this.apron = wrapAround('apron', -21, 1.5, 2.3, 2.7, 11.4);
+    this.cook.body.add(this.apron);
+    const hat = () => {
+      const g = new L3D.Node();
+      const W = mat('#F7F9FB', { rough: 0.85 });
+      g.add(mesh(geo('chef-band', () => { const c = L3D.tube(8.5, 8.4, 9, 26); c.translate(0, 4.5, 0); return c; }), W));
+      [[0, 12, 0, 8.4], [5, 11, 3, 5.6], [-5, 11, 3, 5.6], [4, 11, -5, 5.6], [-4, 11.4, -5, 5.6], [0, 15, 0, 6.4]].forEach(([x, y, z, r]) => {
+        const b = blob('#F7F9FB', r, r * 0.8, r, { material: W });
+        b.position.set(x, y, z);
+        g.add(b);
+      });
+      return g;
+    };
+    this.hat = hat();
+    this.hat.position.set(-1, 5.2, 0);
+    this.hat.rotation.z = 0.1;
+    this.cook.head.add(this.hat);
+    this.flyHat = this.add(hat());
+    this.flyHat.visible = false;
+
+    // Tongs in the near hand.
+    this.tongs = [cordMesh('#C3D0E0', 0.55), cordMesh('#A9B8C9', 0.55)];
+    this.tongs.forEach((m) => this.cook.body.add(m));
+    this.bottle = Bicycle3D.bottle();
+    this.bottle.visible = false;
+    this.cook.body.add(this.bottle);
+    this.umbrella = PROPS.umbrella();
+    this.umbrella.visible = false;
+    this.cook.body.add(this.umbrella);
+
+    // The guest in her chair.
+    this.guest = new Person3D({ kind: 'woman', shirt: '#3D8BFF', pants: SKIN3, legs: 'skin', skirt: '#F2F6FB', shoes: '#C0392B', hair: '#6B3A1E', brow: '#4A2A16', sleeves: 'short', scale: 0.92 });
+    this.guest.root.position.set(112, 0, -52);
+    this.guest.root.rotation.y = Math.PI + 0.5;
+    this.add(this.guest.root);
+    this.glass = new L3D.Node();
+    const cup = mesh(geo('cup', () => { const c = L3D.tube(2.6, 2, 7, 14); c.translate(0, 2.4, 0); return c; }), mat('#FFC46B', { rough: 0.15, opacity: 0.85 }), false);
+    this.glass.add(cup);
+    const straw = mesh(tubeGeo(V3(0, 1, 0), V3(1.8, 10, 0), 0.35, 5), mat('#FF5F52'), false);
+    this.glass.add(straw);
+    this.guest.body.add(this.glass);
+
+    this.dog = new Dog3D();
+    this.add(this.dog.root);
+    this.sparks = new Drops3D(this.world.scene, 26, '#FFB020');
+    this.sparks.m.material.emissive.set('#FF8A1A');
+    this.sparks.m.material.emissiveIntensity = 1.4;
+    this.tau = 0;
+    this.lidOpen = 0;
+    this.smokeT = 0;
+  }
+
+  /* ------------------------------ garden ------------------------------ */
+
+  _garden() {
+    const add = (g, m, x, y, z, to) => { const o = mesh(g, m); o.position.set(x, y, z); if (to) to.add(o); else this.add(o); return o; };
+    // Terrace of slabs.
+    const slab = [mat('#B9B3A8', { rough: 0.9 }), mat('#ADA79C', { rough: 0.9 }), mat('#C4BEB3', { rough: 0.9 })];
+    this.slabs = slab;
+    for (let i = 0; i < 9; i += 1) {
+      for (let j = 0; j < 5; j += 1) {
+        const o = add(geo('slab', () => L3D.box(41, 1.4, 35)), slab[Math.floor(hash1(i * 7 + j * 13) * 3)], -178 + i * 43, 0, -92 + j * 37);
+        o.castShadow = false;
+      }
+    }
+    // Fence.
+    const wood = mat('#A87B52', { rough: 0.9 });
+    const picket = [];
+    for (let i = -40; i <= 40; i += 1) {
+      const x = i * 21;
+      picket.push(L3D.box(14, 58, 3).translate(x, 31, -190));
+      const tip = L3D.tube(0.1, 9.9, 8, 4);
+      tip.rotateY(Math.PI / 4);
+      tip.scale(1, 1, 0.21);
+      picket.push(tip.translate(x, 64, -190));
+    }
+    [16, 46].forEach((y) => picket.push(L3D.box(1700, 5, 3).translate(0, y, -193)));
+    this.add(mesh(mergeGeos(picket), wood));
+    // Hedge balls and flowers in front of it.
+    for (let i = 0; i < 9; i += 1) {
+      const x = -560 + i * 140 + hash1(i) * 50;
+      if (x > -330 && x < -190) continue;
+      const b = this.add(blob('#3D7536', 20 + hash1(i * 3) * 12, 18 + hash1(i * 5) * 8, 17, { rough: 0.95 }));
+      b.position.set(x, 12, -168);
+    }
+    // House behind the fence, to the left.
+    const h = new L3D.Node();
+    add(L3D.box(230, 130, 120), mat('#F0E4CF', { rough: 0.9 }), 0, 65, 0, h);
+    const gable = new L3D.Outline();
+    gable.moveTo(-72, 0);
+    gable.lineTo(72, 0);
+    gable.lineTo(0, 74);
+    const roof = mesh(L3D.extrude(gable, 250, 1), mat('#B5523B', { rough: 0.85 }));
+    roof.rotation.y = Math.PI / 2;
+    roof.position.set(-125, 130, 0);
+    h.add(roof);
+    const frame = mat('#F7F9FB', { rough: 0.6 });
+    const pane = mat('#7FB2D6', { rough: 0.15, metal: 0.3 });
+    [-68, 68].forEach((x) => {
+      add(geo('win-f', () => L3D.box(46, 50, 3)), frame, x, 74, 60, h);
+      add(geo('win-p', () => L3D.box(38, 42, 1)), pane, x, 74, 62, h);
+      add(geo('win-c', () => L3D.box(2.4, 42, 1.4)), frame, x, 74, 62.4, h);
+      add(geo('win-h', () => L3D.box(38, 2.4, 1.4)), frame, x, 74, 62.4, h);
+    });
+    add(L3D.box(40, 88, 3), mat('#3D6B58', { rough: 0.6 }), 0, 44, 60, h);
+    add(L3D.box(20, 44, 20), mat('#A5563F', { rough: 0.9 }), 60, 200, -20, h);
+    h.position.set(-215, 0, -350);
+    this.add(h);
+    // Parasol with its foot, behind the guest.
+    this.parasol = new L3D.Node();
+    add(geo('para-pole', () => { const c = L3D.tube(1.6, 1.6, 146, 10); c.translate(0, 73, 0); return c; }), mat('#E8E2D4', { rough: 0.5 }), 0, 0, 0, this.parasol);
+    const col = [mat('#FF7A1A', { rough: 0.8, side: L3D.DOUBLE }), mat('#F7F1E4', { rough: 0.8, side: L3D.DOUBLE })];
+    for (let i = 0; i < 10; i += 1) {
+      const s = mesh(geo('para-seg', () => L3D.ball(66, 5, 6, 0, Math.PI / 5, 0, 1.25).scale(1, 0.45, 1)), col[i % 2]);
+      s.position.y = 118;
+      s.rotation.y = (i * Math.PI) / 5;
+      this.parasol.add(s);
+    }
+    this.add(this.parasol);
+    add(geo('para-foot', () => L3D.tube(15, 17, 6, 20)), mat('#5A606A', { rough: 0.9 }), 128, 3, -84);
+    // Garden chair.
+    const c = new L3D.Node();
+    const cw = mat('#E8E2D4', { rough: 0.7 });
+    add(L3D.box(28, 2.4, 28), cw, 0, 19, 0, c);
+    add(L3D.box(2.4, 34, 28), cw, -14, 37, 0, c).rotation.z = 0.16;
+    [[-12, 12], [12, 12], [-12, -12], [12, -12]].forEach(([x, z]) => add(L3D.box(2.4, 19, 2.4), cw, x, 9.5, z, c));
+    [13.5, -13.5].forEach((z) => { add(L3D.box(26, 2, 3), cw, 0, 31, z, c); add(L3D.box(2.2, 12, 2.2), cw, 11, 25, z, c); });
+    c.position.set(112, 0, -52);
+    c.rotation.y = Math.PI + 0.5;
+    this.add(c);
+    // String of lights.
+    const wire = mat('#2A3445', { rough: 0.6 });
+    const at = (u) => V3(-420 + u * 840, 186 - 30 * Math.abs(Math.sin(u * Math.PI * 3)), -182);
+    [0, 1 / 3, 2 / 3, 1].forEach((u) => add(tubeGeo(V3(0, 0, 0), V3(0, 190, 0), 2, 8), wood, at(u).x, 0, -186));
+    const parts = [];
+    const lamps = ['#FFC107', '#FF7A1A', '#22E07A', '#3D8BFF'];
+    for (let i = 0; i < 48; i += 1) {
+      parts.push(tubeGeo(at(i / 48), at((i + 1) / 48), 0.5, 4));
+      if (i % 2) {
+        const p = at(i / 48);
+        const l = this.add(blob('#FFFFFF', 2.8, 3.6, 2.8, { shadow: false, low: true, material: mat(lamps[(i >> 1) % 4], { emissive: lamps[(i >> 1) % 4], emissiveIntensity: 0.6 }) }));
+        l.position.set(p.x, p.y - 3.4, p.z);
+      }
+    }
+    this.add(mesh(mergeGeos(parts), wire, false));
+    // Table with the plate.
+    const top = mat('#9A6E48', { rough: 0.75 });
+    for (let i = 0; i < 4; i += 1) add(geo('plank', () => L3D.box(64, 2.6, 13.4)), top, -76, 47.2, -21 + i * 14);
+    [[-104, -20], [-48, -20], [-104, 20], [-48, 20]].forEach(([x, z]) => add(geo('t-leg', () => L3D.box(3.4, 46, 3.4)), wood, x, 23, z));
+    add(geo('plate', () => L3D.lathe([[0, 0], [6, 0], [11, 1.6], [11, 2.1], [6, 0.8], [0, 0.8]], 26)), mat('#F7F9FB', { rough: 0.3 }), -58, 48.6, -15);
+    // Salad bowl and ketchup.
+    add(geo('bowl', () => L3D.lathe([[0, 0], [5, 0], [9, 6], [8.4, 6.2], [0, 5]], 22)), mat('#E8E2D4', { rough: 0.5 }), -92, 48.6, -18);
+    [[0, 0], [4, 2], [-4, 1], [1, -4], [-1, 4]].forEach(([x, z], i) => {
+      const s = this.add(blob('#6FB04A', 3.6, 2.4, 3.4, { material: mat(i % 3 === 1 ? '#E0453A' : '#6FB04A', { rough: 0.8 }) }));
+      s.position.set(-92 + x, 55.4, -18 + z);
+    });
+  }
+
+  /* ------------------------------ grill ------------------------------ */
+
+  _grill() {
+    const g = new L3D.Node();
+    g.position.set(26, 0, 0);
+    this.add(g);
+    this.grill = g;
+    const red = mat('#C8362C', { rough: 0.25, metal: 0.15, side: L3D.DOUBLE });
+    const metal = mat('#A9B8C9', { rough: 0.3, metal: 0.6 });
+    const dark = mat('#1B2230', { rough: 0.6 });
+    const bowl = mesh(geo('g-bowl', () => L3D.ball(21, 32, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2).scale(1, 0.86, 1)), red);
+    bowl.position.y = 48;
+    g.add(bowl);
+    const rim = mesh(geo('g-rim', () => { const r = L3D.ring(21, 1, 8, 36); r.rotateX(Math.PI / 2); return r; }), metal);
+    rim.position.y = 48;
+    g.add(rim);
+    [0.5, 2.6, 4.7].forEach((a, i) => {
+      g.add(mesh(tubeGeo(V3(Math.cos(a) * 11, 34, Math.sin(a) * 11), V3(Math.cos(a) * 19, i ? 3 : 0, Math.sin(a) * 19), 1.3, 8), metal));
+      if (i) {
+        const w = mesh(geo('g-wheel', () => { const c = L3D.tube(4.4, 4.4, 2.4, 18); c.rotateX(Math.PI / 2); return c; }), dark);
+        w.position.set(Math.cos(a) * 19, 4.4, Math.sin(a) * 19 + 2);
+        g.add(w);
+      }
+    });
+    const pan = mesh(geo('g-pan', () => L3D.lathe([[0, 0], [9, 0], [12, 2.4], [11.4, 2.6], [0, 1]], 24)), metal);
+    pan.position.y = 17;
+    g.add(pan);
+    this.coalM = mat('#3A1A10', { unique: true, rough: 0.9, emissive: '#FF4A0A', emissiveIntensity: 0.5, flat: true });
+    for (let i = 0; i < 26; i += 1) {
+      const a = i * 2.4;
+      const r = 17 * Math.sqrt((i + 0.5) / 26);
+      const c = mesh(geo('pebble', () => L3D.pebble(1)), this.coalM, false);
+      c.scale.setScalar(2.6 + hash1(i) * 1.4);
+      c.position.set(Math.cos(a) * r, 43.4 + hash1(i * 3) * 1.2, Math.sin(a) * r);
+      g.add(c);
+    }
+    const bars = [];
+    for (let i = -8; i <= 8; i += 1) {
+      const w = Math.sqrt(20 * 20 - (i * 2.4) ** 2);
+      bars.push(tubeGeo(V3(i * 2.4, 0, -w), V3(i * 2.4, 0, w), 0.38, 5));
+    }
+    bars.push(tubeGeo(V3(-19, -0.6, 6), V3(19, -0.6, 6), 0.5, 5), tubeGeo(V3(-19, -0.6, -6), V3(19, -0.6, -6), 0.5, 5));
+    const grate = mesh(mergeGeos(bars), metal);
+    grate.position.y = 48.4;
+    g.add(grate);
+    // Lid; its origin is the middle of its rim, the handle 18 above.
+    this.lid = this.add(new L3D.Node());
+    this.lid.add(mesh(geo('g-lid', () => L3D.ball(21.6, 32, 10, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.68, 1)), red));
+    const lr = mesh(geo('g-lrim', () => { const r = L3D.ring(21.6, 0.8, 8, 36); r.rotateX(Math.PI / 2); return r; }), metal);
+    this.lid.add(lr);
+    this.lid.add(mesh(mergeGeos([tubeGeo(V3(-4, 14, 0), V3(-4, 18, 0), 0.6, 6), tubeGeo(V3(4, 14, 0), V3(4, 18, 0), 0.6, 6)]), metal));
+    const grip = mesh(geo('g-grip', () => { const c = L3D.capsule(1.5, 9, 4, 10); c.rotateZ(Math.PI / 2); return c; }), mat('#5A3A22', { rough: 0.7 }));
+    grip.position.y = 18.4;
+    this.lid.add(grip);
+    // Flames.
+    this.flames = Array.from({ length: 13 }, (_, i) => {
+      const m = new L3D.Mesh(geo('flame', () => L3D.lathe([[0, 0], [2.2, 1.2], [3, 4], [2.2, 8], [0.9, 12], [0, 15]], 10)),
+        L3D.plain({ color: ['#FF7A1A', '#FFB52E', '#FF5A1A'][i % 3], transparent: true, opacity: 0.6, depthWrite: false, additive: true }));
+      const a = i * 2.4;
+      const r = 16 * Math.sqrt((i + 0.4) / 13);
+      m.position.set(Math.cos(a) * r, 44, Math.sin(a) * r);
+      g.add(m);
+      return m;
+    });
+    // Steaks: body, rim of fat, grill marks on the side that was down.
+    this.steaks = [0, 1, 2].map(() => {
+      const n = this.add(new L3D.Node());
+      const m = mat('#C2403A', { unique: true, rough: 0.55 });
+      const body = mesh(geo('steak', () => {
+        const o = new L3D.Outline(8);
+        o.moveTo(-7, 0);
+        o.quadraticCurveTo(-7, 5, -1, 4.6);
+        o.quadraticCurveTo(6, 5, 7.6, 1);
+        o.quadraticCurveTo(8, -4, 2, -4.4);
+        o.quadraticCurveTo(-6, -6, -7, 0);
+        const e = L3D.extrude(o, 1.2, 0.9, 3);
+        e.translate(0, 0, -0.6);
+        e.rotateX(-Math.PI / 2);
+        return e;
+      }), m);
+      n.add(body);
+      const fat = mesh(geo('steak-f', () => {
+        const pts = [[-7.6, 0.6], [-6.4, 3.6], [-3.4, 5.1], [0.6, 5.3], [4.4, 4.7]];
+        return mergeGeos(pts.slice(1).map((p, i) => tubeGeo(V3(pts[i][0], 0, -pts[i][1]), V3(p[0], 0, -p[1]), 1.15, 6)));
+      }), mat('#F3D9C4', { rough: 0.6 }));
+      n.add(fat);
+      const marks = mesh(geo('steak-m', () => mergeGeos([-4, -0.6, 2.8].map((x) => L3D.box(1, 0.3, 7).rotateY(0.35).translate(x, -1.6, 0)))), mat('#25120B', { rough: 0.9 }), false);
+      n.add(marks);
+      return { n, m, marks };
+    });
+  }
+
+  /* ------------------------------ story ------------------------------ */
+
+  /** Key poses: where the hand is, seen from the cook (angle, reach, height). */
+  _story() {
+    const HOME = -15;
+    const PLATE = [[-58, 50.8, -15], [-58, 54, -15], [-58, 57.2, -15]];
+    const SPOT = [[19, 50.6, -9], [34, 50.6, -1], [20, 50.6, 9]];
+    const LID0 = [26, 48.6, 0];
+    const LID1 = [-70, 49, 14];
+    const K = [];
+    const E = { grab: [], place: [], flip0: [], flip1: [], serve0: [], serve1: [], from: [2, 1, 0] };
+    let now = 0;
+    let x = HOME;
+    // Tongs reach 10 further than the hand and 8 lower.
+    const key = (dt, p, mode) => {
+      now += dt;
+      const dx = p[0] - x;
+      let a = Math.atan2(p[2], dx);
+      if (a < -Math.PI / 2) a += Math.PI * 2;
+      const r = Math.hypot(dx, p[2]);
+      K.push({ t: now, a, r: mode === 'tip' ? r - 10 : r, y: mode === 'tip' ? p[1] + 8 : p[1], mode, x });
+    };
+    const up = (p, d) => [p[0], p[1] + d, p[2]];
+    const rest = [12, 42, 4];
+    key(0, rest, 'tip');
+    key(0.8, rest, 'tip');
+    key(1.0, up(LID0, 18), 'hand');
+    key(0.3, up(LID0, 18), 'hand'); E.lidOff = now;
+    key(0.8, [20, 84, 4], 'hand');
+    key(0.7, [-14, 80, 30], 'hand');
+    x = -36;
+    key(1.0, up(LID1, 18), 'hand'); E.lidDown = now;
+    x = HOME;
+    key(0.8, up(PLATE[2], 14), 'tip');
+    [2, 1, 0].forEach((s, i) => {
+      key(0.5, up(PLATE[s], 3), 'tip');
+      key(0.25, PLATE[s], 'tip'); E.grab[i] = now;
+      key(0.4, up(PLATE[s], 14), 'tip');
+      key(0.6, [-13, 66, 34], 'tip');
+      key(0.6, up(SPOT[i], 6), 'tip');
+      key(0.3, SPOT[i], 'tip'); E.place[i] = now;
+      key(0.35, up(SPOT[i], 11), 'tip');
+      if (i < 2) key(0.7, [-15, 66, 33], 'tip');
+    });
+    key(0.6, rest, 'tip');
+    key(2.4, rest, 'tip');
+    [0, 1, 2].forEach((i) => {
+      key(0.4, up(SPOT[i], 3), 'tip');
+      key(0.15, SPOT[i], 'tip'); E.flip0[i] = now;
+      key(0.35, up(SPOT[i], 13), 'tip');
+      key(0.3, up(SPOT[i], 6), 'tip');
+      key(0.2, SPOT[i], 'tip'); E.flip1[i] = now;
+      key(0.25, up(SPOT[i], 8), 'tip');
+    });
+    key(0.5, rest, 'tip');
+    key(2.4, rest, 'tip');
+    [0, 1, 2].forEach((i) => {
+      key(0.4, up(SPOT[i], 3), 'tip');
+      key(0.15, SPOT[i], 'tip'); E.serve0[i] = now;
+      key(0.4, up(SPOT[i], 13), 'tip');
+      key(0.6, [-13, 66, 34], 'tip');
+      key(0.5, up(PLATE[i], 5), 'tip');
+      key(0.2, PLATE[i], 'tip'); E.serve1[i] = now;
+      key(0.3, up(PLATE[i], 12), 'tip');
+      if (i < 2) key(0.7, [-15, 66, 33], 'tip');
+    });
+    x = -36;
+    key(0.8, up(LID1, 18), 'hand');
+    key(0.25, up(LID1, 18), 'hand'); E.lidUp = now;
+    key(0.6, [-58, 82, 24], 'hand');
+    x = HOME;
+    key(0.9, [-6, 84, 34], 'hand');
+    key(0.8, up(LID0, 24), 'hand');
+    key(0.3, up(LID0, 18), 'hand'); E.lidOn = now;
+    key(0.6, rest, 'tip');
+    E.steal = E.lidUp + 1.1;
+    key(0.4, rest, 'tip');
+    key(0.7, [-40, 62, 26], 'tip'); E.seen = now;
+    key(2.6, [-40, 64, 26], 'tip');
+    key(0.9, rest, 'tip');
+    this.S = { K, E, T: now, HOME, PLATE, SPOT, LID0, LID1 };
+  }
+
+  _at(tau) {
+    const { K } = this.S;
+    let i = 1;
+    while (i < K.length - 1 && K[i].t < tau) i += 1;
+    const a = K[i - 1];
+    const b = K[i];
+    const raw = b.t > a.t ? clamp((tau - a.t) / (b.t - a.t), 0, 1) : 1;
+    const f = ease(raw);
+    return { a: lerp(a.a, b.a, f), r: lerp(a.r, b.r, f), y: lerp(a.y, b.y, f), x: lerp(a.x, b.x, f), mode: f < 0.5 ? a.mode : b.mode, stepping: a.x !== b.x ? raw : -1 };
+  }
+
+  /* ------------------------------ frame ------------------------------ */
+
+  update(dt) {
+    const { t, S } = this;
+    const { E } = S;
+    this.gagClock(dt, this.pace < 0.04 && this.paceTarget < 0.02);
+    const { gag } = this;
+    const gt = this.gagT;
+    if (gag) this.tau = 0; else this.tau = (this.tau + dt * this.pace) % S.T;
+    const { tau } = this;
+    const wind = clamp(this.look.wind || 0, 0, 60);
+    const k = this._at(tau);
+    const X = {};
+    let mouth = 'smile';
+    let soaked = 0;
+
+    // ----- cook at work -----
+    const yaw = -k.a;
+    const cx = k.x;
+    let lean = clamp((k.r - 15) * 0.95, -4, 27) + Math.sin(t * 1.1) * 0.8;
+    let P = standPose3();
+    if (k.stepping >= 0) {
+      const w = Math.sin(k.stepping * Math.PI);
+      this.ph = (this.ph || 0) + dt * 1.1 * this.pace;
+      P = blendTo(P, gaitPose(GAITS.walk, this.ph, 0.6, 1), w);
+    }
+    bend(P, lean);
+    const hand = [k.r, -k.y];
+    armTo(P, true, hand, -1);
+    P.headTilt = clamp((Math.atan2(hand[1] + 8 - P.head[1], hand[0] - P.head[0]) / RAD) * 0.5, -14, 28);
+    X.handZ = 0;
+    if (k.mode === 'hand' && !gag) {
+      armTo(P, false, [hand[0] - 3, hand[1] + 2], -1);
+      X.hand2Z = -4;
+    } else {
+      armTo(P, false, rotAround([-1, -STAND_HIP - 3], P.hip, lean * 0.5), 1);
+      X.hand2Z = -12.5;
+    }
+    const seen = tau > E.seen - 0.3 && tau < E.seen + 2.4 && !gag;
+    if (seen) {
+      // The top steak is gone!
+      mouth = 'open';
+      const c = clonePose(P);
+      bend(c, -6);
+      const b = Math.sin(t * 12) * 2;
+      armTo(c, false, [c.shoulder[0] + 18, c.shoulder[1] - 6 + b], -1);
+      P = blendTo(P, c, hump(tau, E.seen - 0.3, E.seen, E.seen + 1.9, E.seen + 2.4));
+      X.hand2Z = -7;
+    }
+
+    // ----- comedy -----
+    let tongsOn = !gag;
+    let fire = gag ? 0 : 1;
+    let lidAway = 0;
+    let hatOn = true;
+    let rootY = 0;
+    let rootX = cx;
+    let rootZ = 0;
+    let turn = yaw;
+    let tilt = 0;
+    let bottle = null;
+    let umb = false;
+    let own = false;
+    let bumSmoke = false;
+    this.parasol.position.set(128, 0, -84);
+    this.parasol.rotation.set(0, 0, 0.03 * Math.sin(t * 1.1) + wind * 0.0016);
+    this.parasol.visible = true;
+    this.flyHat.visible = false;
+    if (gag) { P = standPose3(); X.handZ = undefined; X.hand2Z = undefined; mouth = 'frown'; }
+    if (gag === 'wind') {
+      const fly = hump(gt, 4.2, 5, 10, 10.9);
+      const hold = hump(gt, 2.6, 3.3, 11, 11.8);
+      own = hold > 0.3;
+      if (hold > 0) {
+        // Both hands on the rim; then his feet leave the ground.
+        const C = standPose3();
+        const wv = (q) => Math.sin(t * 9 - q) * 3.4 * fly;
+        const reach = lerp(17, 5, fly);
+        const hy = lerp(-49, -STAND_HIP - LEG.torso - 25, fly);
+        bend(C, lerp(20, 0, fly));
+        C.head = [C.head[0] + 3 * fly, C.head[1] + 3 * fly];
+        C.headTilt = -24 * fly;
+        armTo(C, true, [reach, hy], -1);
+        armTo(C, false, [reach, hy], -1);
+        C.ankle = [C.ankle[0] + wv(2.4), C.ankle[1] + 0];
+        C.ankle2 = [C.ankle2[0] + wv(3.2), C.ankle2[1] + 1];
+        C.knee = [lerp(C.ankle[0], C.hip[0], 0.5) + 1.6 + wv(1), (C.hip[1] + C.ankle[1]) / 2];
+        C.knee2 = [lerp(C.ankle2[0], C.hip[0], 0.5) + 1.6 + wv(1.6), (C.hip[1] + C.ankle2[1]) / 2];
+        C.footAng = 44 * fly;
+        C.footAng2 = 52 * fly;
+        P = blendTo(P, C, hold);
+        X.handZ = lerp(SHO_W, 7, hold);
+        X.hand2Z = lerp(-SHO_W, -7, hold);
+        // Turned flat around his hands, which stay at the grill.
+        tilt = -fly * (1.86 + 0.1 * Math.sin(t * 5));
+        const hx = lerp(3.4, 4.6, 1);
+        const ax = P.hand[0];
+        const ay = -P.hand[1];
+        const wx = hx + ax * Math.cos(tilt) - ay * Math.sin(tilt);
+        const wy = ax * Math.sin(tilt) + ay * Math.cos(tilt);
+        void wx;
+        rootX = lerp(S.HOME, 4.6 - (ax * Math.cos(tilt) - ay * Math.sin(tilt)), fly);
+        rootY = lerp(0, 50 - wy, fly);
+        mouth = fly > 0.3 ? 'open' : 'frown';
+      }
+      turn = 0;
+      hatOn = gt < 1.9 || gt > 12.2;
+      const ft = gt - 1.9;
+      if (ft > 0 && ft < 3) {
+        if (!this.hatFrom || ft < 0.05) this.hatFrom = this.cook.head.localToWorld(V3(-1, 6, 0));
+        this.flyHat.visible = true;
+        this.flyHat.position.set(this.hatFrom.x - 30 * ft - 38 * ft * ft, this.hatFrom.y + 26 * ft - 3 * ft * ft, this.hatFrom.z - 14 * ft);
+        this.flyHat.rotation.set(ft * 2, ft * 3, ft * 6);
+      }
+      // The parasol takes off and tumbles through the picture.
+      const pt3 = gt - 5.4;
+      if (pt3 > 0) {
+        this.parasol.position.set(128 - 60 * pt3 - 34 * pt3 * pt3, 26 * pt3 + 8 * Math.sin(pt3 * 5), -84 - 10 * pt3);
+        this.parasol.rotation.set(pt3 * 0.5, pt3, pt3 * 1.7);
+        this.parasol.visible = pt3 < 4 || gt > 12.4;
+        if (gt > 12.4) { this.parasol.position.set(128, 0, -84); this.parasol.rotation.set(0, 0, 0); }
+      }
+    } else if (gag === 'rain') {
+      // His umbrella is for the grill. He himself gets wet.
+      own = true;
+      umb = true;
+      lidAway = 1;
+      fire = 0.75;
+      lean = 9;
+      bend(P, lean);
+      const u = gt % 5.5;
+      armTo(P, true, [P.shoulder[0] + 23, P.shoulder[1] + 5], -1);
+      X.handZ = 4;
+      const wipe = hump(u, 2, 2.5, 3.6, 4.2);
+      armTo(P, false, lerpPt([P.shoulder[0] + 6, P.shoulder[1] + 24], [P.head[0] + 9 + Math.sin(t * 9) * 2, P.head[1] - 2], wipe), -1);
+      X.hand2Z = lerp(-SHO_W, -3, wipe);
+      X.headYaw = -55 * hump(u, 0.4, 0.8, 1.6, 2);
+      P.headTilt = 8;
+      soaked = 1;
+      turn = 0;
+      rootX = S.HOME - 1;
+      mouth = wipe > 0.5 ? 'frown' : 'calm';
+    } else if (gag === 'cold') {
+      // Warms his hands, then the other side. Too close!
+      own = gt > 1;
+      fire = 1;
+      lidAway = 1;
+      const rnd2 = hump(gt, 4.6, 5.4, 8.2, 8.5);
+      turn = -Math.PI * rnd2;
+      const h1 = 1 - rnd2;
+      const tr = tremor(t) * 0.5 * (gt < 6 ? 1 : 0.2);
+      bend(P, 12 * h1 - 2);
+      P.shoulder = [P.shoulder[0] + tr, P.shoulder[1]];
+      P.head = [P.head[0] + tr, P.head[1]];
+      const rub = Math.sin(t * 8) * 1.8;
+      armTo(P, true, lerpPt([6, -STAND_HIP - 6], [P.shoulder[0] + 21, -62 + rub], h1), -1);
+      armTo(P, false, lerpPt([6, -STAND_HIP - 6], [P.shoulder[0] + 21, -62 - rub], h1), -1);
+      X.handZ = lerp(12, 5, h1);
+      X.hand2Z = lerp(-12, -5, h1);
+      rootX = S.HOME + 6 * rnd2;
+      bumSmoke = gt > 6 && gt < 10;
+      if (rnd2 > 0.8) mouth = gt < 7.6 ? 'smile' : 'open';
+      const ouch = hump(gt, 8.0, 8.3, 10.4, 11);
+      if (ouch > 0) {
+        // Jumps away and rubs his seat.
+        const C = standPose3(12);
+        const q = Math.sin(t * 14) * 2;
+        armTo(C, true, [-9, -STAND_HIP + 3 + q], 1);
+        armTo(C, false, [-9, -STAND_HIP + 3 - q], 1);
+        P = blendTo(P, C, ouch);
+        X.handZ = lerp(X.handZ, 5, ouch);
+        X.hand2Z = lerp(X.hand2Z, -5, ouch);
+        rootY = Math.abs(Math.sin(t * 9)) * 8 * ouch;
+        turn = lerp(-Math.PI, -Math.PI / 2, ramp(gt, 8, 8.5)) * (1 - ramp(gt, 10.6, 11.4));
+        rootX = lerp(S.HOME + 6, S.HOME - 9, ramp(gt, 8, 8.4)) + 9 * ramp(gt, 10.6, 11.4);
+        rootZ = 14 * ouch;
+        mouth = 'open';
+      }
+    } else if (gag === 'hot') {
+      const c = hump(gt, 3.4, 4.2, 7.8, 8.6);
+      own = c > 0.3;
+      turn = -0.5;
+      if (c > 0) {
+        const C = standPose3(-3);
+        C.headTilt = -18;
+        armTo(C, true, [C.head[0] + 8, C.head[1] - 23], -1);
+        P = blendTo(P, C, c);
+        X.handZ = lerp(SHO_W, 3, c);
+        bottle = [-4, 2, lerp(0.2, 2.3, c)];
+        hatOn = gt < 3.6 || gt > 8.6;
+        if (c > 0.9) {
+          const at = this.cook.head.localToWorld(V3(rnd(-3, 4), 12, rnd(-3, 3)));
+          if (Math.random() < dt * 45) this.drops.emit(at, V3(rnd(-20, 20), rnd(-5, 12), rnd(-16, 16)), 0.8, 1.2, 1);
+          if (Math.random() < dt * 9) this.world.puff(at, V3(rnd(-6, 6), 26, 0), 1.7, 1.4, 0.55, '#FFFFFF');
+          soaked = 0.7;
+          mouth = 'laugh';
+        }
+      }
+    }
+    const { reason, w } = moodBlend(this, this.mood, dt, !!gag && !own);
+    P = this.react(P, X, reason, w, { step: reason === 'cold' ? 5 : 0 });
+
+    this.cook.root.position.set(rootX, rootY, rootZ);
+    this.cook.root.rotation.set(0, turn, tilt);
+    this.cook.apply(P, X);
+    this.face(this.cook, mouth);
+    this.hat.visible = hatOn;
+    this.bottle.visible = !!bottle;
+    if (bottle) placeInHand(this.bottle, this.cook, ...bottle);
+    this.umbrella.visible = umb;
+    if (umb) placeInHand(this.umbrella, this.cook, 1, 0, -0.55);
+    const hp = this.cook.torso.position;
+    this.apron.position.copy(hp);
+    const kn = Math.max(P.knee[0], P.knee2[0]) - P.hip[0];
+    this.apron.rotation.z = clamp(kn * 0.03, 0, 0.5);
+
+    // Tongs: closed while they hold meat.
+    const tipL = V3(P.hand[0] + 10, -P.hand[1] - 8, 0);
+    this.tongs.forEach((m, i) => {
+      m.visible = tongsOn && k.mode === 'tip';
+      const open = this.holding ? 0.5 : 2;
+      boneTo(m, V3(P.hand[0], -P.hand[1], X.handZ || 0), V3(tipL.x, tipL.y, i ? open : -open), 10);
+    });
+    const dir = V3(Math.cos(k.a), 0, Math.sin(k.a));
+    const handW = V3(cx, k.y, 0).addScaledVector(dir, k.r);
+    const tipW = V3(cx, k.y - 8, 0).addScaledVector(dir, k.r + 10);
+
+    // ----- lid -----
+    const on = (a, b) => !gag && tau >= a && tau < b;
+    this.lid.rotation.set(0, 0, 0);
+    if (on(E.lidOff, E.lidDown) || on(E.lidUp, E.lidOn)) {
+      this.lid.position.set(handW.x, handW.y - 18, handW.z);
+      this.lid.rotation.set(0, yaw, 0);
+    } else if (on(E.lidDown, E.lidUp) || lidAway) this.lid.position.set(...S.LID1);
+    else this.lid.position.set(...S.LID0);
+    const openT = lidAway || (tau > E.lidOff + 0.4 && tau < E.lidOn - 0.2 && !gag) ? 1 : 0;
+    this.lidOpen = lerp(this.lidOpen, openT, Math.min(1, dt * 3));
+
+    // ----- steaks -----
+    this.holding = false;
+    let onGrill = 0;
+    let flare = 0;
+    const since = (te) => (!gag && tau >= te ? Math.exp(-(tau - te) * 2.2) : 0);
+    const dogT = gag ? -1 : tau - E.steal;
+    const GRAB = 1.5;
+    this.steaks.forEach((s, i) => {
+      const { n, m, marks } = s;
+      let pos = S.PLATE[E.from[i]];
+      let turnX = 0;
+      let state = 'raw';
+      if (!gag) {
+        if (tau >= E.serve1[i]) state = 'done';
+        else if (tau >= E.serve0[i]) state = 'served';
+        else if (tau >= E.flip1[i]) state = 'second';
+        else if (tau >= E.flip0[i]) state = 'flip';
+        else if (tau >= E.place[i]) state = 'first';
+        else if (tau >= E.grab[i]) state = 'carry';
+      }
+      if (state === 'carry' || state === 'served' || state === 'flip') { pos = [tipW.x, tipW.y, tipW.z]; this.holding = true; }
+      if (state === 'first' || state === 'second') { pos = S.SPOT[i]; onGrill += 1; }
+      if (state === 'done') pos = S.PLATE[i];
+      if (state === 'flip') turnX = ((tau - E.flip0[i]) / (E.flip1[i] - E.flip0[i])) * Math.PI;
+      if (state === 'second' || state === 'served' || state === 'done') turnX = Math.PI;
+      const c1 = gag ? 0 : clamp((tau - E.place[i]) / (E.flip0[i] - E.place[i]), 0, 1);
+      const c2 = gag ? 0 : clamp((tau - E.flip1[i]) / (E.serve0[i] - E.flip1[i]), 0, 1);
+      m.color.set('#C2403A').lerp(new L3D.Color('#6B3420'), c1 * 0.65 + c2 * 0.3);
+      marks.visible = c1 > 0.4;
+      n.position.set(...pos);
+      n.rotation.set(turnX, i * 0.5 + (this.holding && pos[0] === tipW.x ? yaw : 0), 0);
+      // New meat appears at the start of a round, the served one is eaten.
+      n.scale.setScalar(gag ? 1 : Math.max(0.001, ramp(tau, 0, 0.25) * (1 - ramp(tau, S.T - 0.3, S.T))));
+      n.visible = true;
+      if (i === 2 && dogT > GRAB) {
+        n.position.copy(this.dog.head.localToWorld(V3(12, -4, 0)));
+        n.rotation.set(0.3, Math.PI / 2 + this.dog.root.rotation.y, 0.2);
+        n.visible = dogT < 3.4;
+      }
+      flare += since(E.place[i]) + since(E.flip1[i]) * 0.8;
+    });
+
+    // ----- fire, smoke, sparks -----
+    const open = this.lidOpen;
+    this.coalM.emissiveIntensity = fire * (0.7 + 0.25 * Math.sin(t * 3.1) + 0.5 * open);
+    this.flames.forEach((f, i) => {
+      const lick = 0.45 + 0.55 * Math.abs(Math.sin(t * (6.3 + i * 0.9) + i * 2.1));
+      const h = fire * open * (0.3 + 0.35 * lick + Math.min(1.6, flare) * 0.75 * (0.6 + 0.4 * Math.sin(i * 1.7 + t * 9)));
+      f.visible = h > 0.05;
+      f.scale.set(0.7 + 0.3 * lick, h, 0.7 + 0.3 * lick);
+      f.rotation.z = Math.sin(t * 4 + i) * 0.12 + clamp(wind, 0, 50) * 0.008;
+    });
+    this.smokeT -= dt * fire * (open * (0.7 + onGrill * 0.8 + flare * 3) + (1 - open) * 0.5);
+    if (this.smokeT <= 0 && fire > 0) {
+      const at = open > 0.5 ? V3(26 + rnd(-12, 12), 56, rnd(-10, 10)) : V3(36, 61, 6);
+      this.world.puff(at, V3(rnd(-5, 5), rnd(20, 34), rnd(-4, 4)), rnd(1.3, 2.1), 2.6, 0.3 + 0.05 * onGrill, onGrill ? '#C9CDD3' : '#DDE3EA');
+      this.smokeT = 0.42;
+    }
+    if (open > 0.5 && fire && (onGrill || flare > 0.2) && Math.random() < dt * (3 + flare * 16)) {
+      this.sparks.emit(V3(26 + rnd(-14, 14), 50, rnd(-13, 13)), V3(rnd(-24, 24), rnd(60, 130), rnd(-24, 24)), 0.55, 0.42, 40);
+    }
+    this.sparks.step(dt);
+    if (bumSmoke && Math.random() < dt * 11) {
+      const at = this.cook.body.localToWorld(V3(-8, STAND_HIP + 2, rnd(-4, 4)));
+      this.world.puff(at, V3(rnd(-6, 6), 22, rnd(-4, 4)), 1.2, 1.5, 0.6, '#8D949D');
+    }
+
+    // ----- dog -----
+    const D = { v: 0, wag: 0.8, pant: 1, look: 6 };
+    let dx = 74;
+    let dz = 34;
+    let dy = 0;
+    let dyaw = Math.PI - 0.25;
+    if (dogT > 0) {
+      const keys = [[0, 74], [1.25, -30, 1], [1.75, -40], [3.4, -300]];
+      dx = keyAt(keys, dogT);
+      D.v = 150;
+      dz = lerp(34, 14, hump(dogT, 0.4, 1.3, 1.7, 2.3)) + 14 * hump(dogT, 0.1, 0.5, 0.8, 1.2);
+      dy = 34 * Math.sin(clamp((dogT - 1.1) / 0.85, 0, 1) * Math.PI);
+      D.air = clamp(dy / 14, 0, 1);
+      D.look = dy ? 10 : 0;
+      dyaw = Math.PI;
+      D.pant = 0;
+    } else if (!gag && tau < 3.2 && this.fed) {
+      // Back for the next round, very pleased.
+      dx = keyAt([[0, -300], [2.8, 74, 1], [3.2, 74]], tau);
+      dyaw = Math.PI * ramp(tau, 2.6, 3.1);
+      dz = 46 - 12 * ramp(tau, 2.2, 3);
+      D.v = tau < 2.6 ? 140 : 0;
+    } else {
+      D.sit = 1;
+      D.look = 12 + 6 * Math.sin(t * 0.8);
+      if (gag === 'hot') { D.sit = 0; D.lie = 1; D.look = -4; }
+      if (gag === 'rain') D.shake = hump(gt % 5, 3, 3.3, 4, 4.4);
+      if (gag === 'cold') { D.shake = 0.1; D.pant = 0; }
+      if (gag === 'wind') { D.sit = 0; D.lie = 1; D.ears = 1.2; D.pant = 0; }
+    }
+    if (dogT > GRAB) this.fed = true;
+    if (gag) this.fed = false;
+    this.dog.root.visible = dx > -290;
+    this.dog.root.position.set(dx, dy, dz);
+    this.dog.root.rotation.y = dyaw;
+    this.dog.pose(dt, t, D);
+
+    // ----- guest -----
+    const G0 = sitPose3(23, -7, [23, 19]);
+    const XG = {};
+    const sip = gag ? 0 : hump(t % 7, 4, 4.7, 5.7, 6.4);
+    armTo(G0, true, lerpPt([17, -34], [G0.head[0] + 9, G0.head[1] + 6], sip), -1);
+    XG.handZ = lerp(9, 2, sip);
+    let gm = 'smile';
+    let glass = true;
+    const clap = gag ? 0 : hump(tau, E.serve1[2] - 0.2, E.serve1[2] + 0.2, E.serve1[2] + 1.8, E.serve1[2] + 2.2);
+    if (dogT > 1.2 || clap > 0.3) gm = 'laugh';
+    if (clap > 0) {
+      const q = Math.abs(Math.sin(t * 11)) * 5;
+      armTo(G0, true, lerpPt(G0.hand, [18, G0.shoulder[1] + 5], clap), -1);
+      armTo(G0, false, lerpPt(G0.hand2, [18, G0.shoulder[1] + 5], clap), -1);
+      XG.handZ = lerp(9, 1.5 + q, clap);
+      XG.hand2Z = lerp(-SHO_W, -1.5 - q, clap);
+      glass = clap < 0.2;
+    }
+    let G1 = G0;
+    if (gag) {
+      const watch = (gag === 'wind' && gt > 4.4) || (gag === 'cold' && gt > 7.6) || (gag === 'rain' && gt % 5.5 > 2) || (gag === 'hot' && gt > 4.6 && gt < 9);
+      G1 = this.react(G0, XG, watch || gag === 'rain' ? null : reason, w, { seed: 3 });
+      gm = watch ? 'laugh' : gag === 'rain' ? 'smile' : 'frown';
+      glass = watch || gag === 'rain' || gag === 'hot';
+      if (w > 0.4 && !watch && gag !== 'rain') glass = false;
+    }
+    this.guest.apply(G1, XG);
+    this.face(this.guest, gm);
+    this.glass.visible = glass;
+    if (glass) placeInHand(this.glass, this.guest, 1, 0, sip * 0.5);
+
+    this.bodies(dt, [this.cook, this.guest], soaked);
+  }
+
+  setLook(look, pace, mood) {
+    super.setLook(look, pace, mood);
+    // Snow and rain on the slabs of the terrace.
+    const W = this.world;
+    ['#B9B3A8', '#ADA79C', '#C4BEB3'].forEach((c, i) => {
+      this.slabs[i].color.set(c).multiplyScalar(1 - (W.wet || 0) * 0.35);
+      if (W.snowy) this.slabs[i].color.lerp(new L3D.Color('#EEF3F8'), 0.85);
+    });
+  }
+
+  frame() {
+    return { x: -4, z: 0, y: 53, lz: 0, lo: -94, hi: 92 };
+  }
+}
+
 /** Can this browser draw WebGL 2? Checked once. */
 let WEBGL_OK = null;
 function supported() {
@@ -6356,11 +9753,17 @@ function supported() {
   return WEBGL_OK;
 }
 
-return { scenes: { walking: WalkScene3D, bike: BikeScene3D }, supported };
+return {
+  scenes: {
+    walking: WalkScene3D, bike: BikeScene3D, running: RunScene3D, boating: BoatScene3D,
+    sailing: SailScene3D, football: FootballScene3D, bbq: GrillScene3D,
+  },
+  supported,
+};
 })();
 
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const CARD_TAG = 'weather-go-by-lutarym';
 const EDITOR_TAG = 'weather-go-by-lutarym-editor';
 const REFRESH_MS = 30 * 60 * 1000;
@@ -10461,7 +13864,7 @@ class WeatherGoByLutarym extends HTMLElement {
     if (this._built || !this._config) return;
     this._built = true;
     if (this._scene && this._scene.dispose) this._scene.dispose();
-    // Walking and cycling are real 3D scenes; the others are drawn in 2D.
+    // Real 3D scenes; the 2D ones are only for browsers without WebGL 2.
     const use3d = !!LWG3D.scenes[this._config.activity] && !this._no3d && LWG3D.supported();
     this._scene = use3d ? null : new WeatherScene(this.shadowRoot, this._config.activity);
 

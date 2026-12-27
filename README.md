@@ -2,21 +2,21 @@
 
 ![Weather Go](docs/Weather-go.png)
 
-Version 1.5.0
+Version 1.6.0
 
 Lovelace custom card for Home Assistant: is the weather right for your activity today?
 
-Each activity has its own animated scene, and the expected weather plays in it:
+Each activity has its own animated scene in real 3D, and the expected weather plays in it:
 
 | Activity | Scene |
 |---|---|
-| `bike` | In real 3D: a ride with changing scenes: cruising, a sprint out of the saddle, a climb, a fast tucked descent, a stop for a drink from the bottle and an easy restart; the road follows the hills |
-| `running` | Runner on a path, with a natural running stride and flight phase |
-| `walking` | In real 3D: a couple, man and woman, walking hand in hand over gentle hills: he trips over a root, a dinosaur chases them (he runs off and leaves her behind, she turns round and tells it off until it shrinks and slinks away, then he comes back a little embarrassed), they rest on a bench where he nods off until she pokes him, they take a selfie, and at a beach they sit down in the sand, she leans her head on his shoulder and they watch a sailboat and a motorboat go by; with light rain he holds the umbrella over both |
-| `boating` | Motorboat on the water with a foam trail |
-| `sailing` | Sailboat heeling in the wind, sails filling |
-| `football` | Player shooting at a goal |
-| `bbq` | A full grilling round: the cook takes the lid off, lays steaks on the grate, turns them, serves them and puts the lid back on; flames flare up, the steaks brown and get grill marks |
+| `bike` | A ride with changing scenes: cruising, a sprint out of the saddle, a climb, a fast tucked descent, a stop for a drink from the bottle and an easy restart; the road follows the hills |
+| `running` | A runner with a dog on the leash: over hills, with a leap over a log, a stop to stretch and drink, and a sprint through the finishing tape with confetti |
+| `walking` | A couple, man and woman, walking hand in hand over gentle hills: he trips over a root, a dinosaur chases them (he runs off and leaves her behind, she turns round and tells it off until it shrinks and slinks away, then he comes back a little embarrassed), they rest on a bench where he nods off until she pokes him, they take a selfie, and at a beach they sit down in the sand, she leans her head on his shoulder and they watch a sailboat and a motorboat go by; with light rain he holds the umbrella over both |
+| `boating` | A couple in a motorboat: cruising, a fast run over the waves and an easy stretch, past a coast with lighthouses, buoys and other boats; dolphins and gulls come along |
+| `sailing` | A dinghy under full sail: it heels in the wind, the sails fill, and in a gust the sailor leans far out |
+| `football` | A striker against a goalkeeper, with four attempts in turn: a goal into the bulging net, a save, a shot against the bar that lands on his own head, and a chip; two fans cheer |
+| `bbq` | A full grilling round in the garden: the cook takes the lid off, lays steaks on the grate, turns them, serves them and puts the lid back on; flames flare up and the steaks brown, a guest waits in her chair, and at the end the dog steals the top steak |
 
 Weather in the scene follows the forecast for 06:00 to 18:00 (today, or tomorrow after 18:00):
 
@@ -38,13 +38,25 @@ The cyclist also has a little comedy for each reason: in a storm his helmet blow
 
 The walking couple has its own comedy: in a storm his toupee flies away, he covers his bald head while she laughs, and the wind blows it back, slightly askew; in rain he holds the umbrella over her and gets soaked, keeps it for himself for a moment until she crosses her arms, then steps back into a puddle; in the cold or snow they huddle together and his nose starts to glow red, which she finds very funny; in the heat he fans her so eagerly that the scoop of her ice cream lands in his face.
 
+The other activities have their own comedy too:
+
+| Activity | Storm | Rain | Cold | Heat |
+|---|---|---|---|---|
+| `running` | the dog flies on the leash like a kite | the dog shakes itself dry | jogging on the spot with a red nose | hands on the knees, then the bottle over the head |
+| `boating` | the captain's cap flies off and a big wave comes aboard | he bails out the boat while she sits under the umbrella | a penguin drifts past on an ice floe and waves | a bucket of sea water over the head |
+| `sailing` | reefed sail and a wave in the face | he bails out the boat | the penguin on its floe | a bucket of sea water over the head |
+| `football` | the wind blows the ball back onto his head | he slips into a puddle, the keeper stands under an umbrella | a snowman keeps goal and the ball is frozen in a block of ice | the ball melts and the keeper takes a nap |
+| `bbq` | hat and parasol fly away and the cook flutters at the grill like a flag | he holds the umbrella over the grill instead of himself | he warms his backside until it smokes | the bottle over the head until it steams |
+
+When there is too little wind for sailing, the sailor yawns and then blows into the sail himself.
+
 Reactions fade in and out smoothly. The cyclist gets off the saddle and puts a foot down. For "Maybe" the effects are lighter and the figure keeps moving.
 
 The verdict and the values for rain, wind and temperature are shown inside the scene.
 
 ## 3D
 
-Walking and cycling are drawn as real 3D scenes: rounded 3D figures and objects with light, shadows and perspective. On the bench and at the selfie the couple turns to face you, at the beach they walk down to the water and sit facing the sea. The cyclist rides on a road with markings and roadside posts over real hills, with turning wheels and cranks, helmet and sunglasses. The camera keeps the figures in the middle of the picture at any card width, and the route runs as a seamless loop. The 3D drawing is done by the card's own small engine, without any third-party library. It needs WebGL 2, which current browsers and the Home Assistant app provide. Without WebGL 2 the card shows the 2D scene instead. The other activities are still drawn in 2D.
+All seven activities are drawn as real 3D scenes: rounded 3D figures and objects with light, shadows and perspective. On the bench and at the selfie the couple turns to face you, at the beach they walk down to the water and sit facing the sea. The cyclist rides on a road with markings and roadside posts over real hills, with turning wheels and cranks, helmet and sunglasses. The camera keeps the figures in the middle of the picture at any card width, and the route runs as a seamless loop. The 3D drawing is done by the card's own small engine, without any third-party library. It needs WebGL 2, which current browsers and the Home Assistant app provide. Without WebGL 2 the card shows a simpler 2D scene instead.
 
 Forecast: [Open-Meteo](https://open-meteo.com/) DWD ICON model, no API key required.
 The animation pauses while the card is out of view and respects the system setting for reduced motion.
