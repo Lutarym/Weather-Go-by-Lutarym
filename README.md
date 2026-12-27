@@ -2,7 +2,7 @@
 
 ![Weather Go](docs/Weather-go.png)
 
-Version 1.4.0
+Version 1.5.0
 
 Lovelace custom card for Home Assistant: is the weather right for your activity today?
 
@@ -44,7 +44,7 @@ The verdict and the values for rain, wind and temperature are shown inside the s
 
 ## 3D
 
-Walking and cycling are drawn as real 3D scenes: rounded 3D figures and objects with light, shadows and perspective. On the bench and at the selfie the couple turns to face you, at the beach they walk down to the water and sit facing the sea. The cyclist rides on a road with markings and roadside posts over real hills, with turning wheels and cranks, helmet and sunglasses. The camera keeps the figures in the middle of the picture at any card width, and the route runs as a seamless loop. It needs WebGL, which current browsers and the Home Assistant app provide. Without WebGL the card shows the 2D scene instead. The other activities are still drawn in 2D.
+Walking and cycling are drawn as real 3D scenes: rounded 3D figures and objects with light, shadows and perspective. On the bench and at the selfie the couple turns to face you, at the beach they walk down to the water and sit facing the sea. The cyclist rides on a road with markings and roadside posts over real hills, with turning wheels and cranks, helmet and sunglasses. The camera keeps the figures in the middle of the picture at any card width, and the route runs as a seamless loop. The 3D drawing is done by the card's own small engine, without any third-party library. It needs WebGL 2, which current browsers and the Home Assistant app provide. Without WebGL 2 the card shows the 2D scene instead. The other activities are still drawn in 2D.
 
 Forecast: [Open-Meteo](https://open-meteo.com/) DWD ICON model, no API key required.
 The animation pauses while the card is out of view and respects the system setting for reduced motion.
@@ -100,10 +100,6 @@ demo_interval: 20   # seconds between weather changes, 5 to 600
 The storm comedy of the cyclist takes about 17 seconds; use an interval of 18 seconds or more to see it in full.
 
 All options are also available in the visual editor. Languages: German and English.
-
-## Third-party software
-
-This card contains parts of [three.js](https://threejs.org) 0.186.1, MIT License, Copyright © 2010-2026 three.js authors.
 
 ## Lizenz
 
