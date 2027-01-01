@@ -5997,6 +5997,17 @@ class Car3D {
   }
 }
 
+/** Words in the speech bubbles for further languages; key is the English word. */
+const SOUNDS = {
+  fr: {
+    'Achoo!': 'Atchoum !', 'Mooo!': 'Meuh !', 'Baa!': 'Bêê !', 'Quack!': 'Coin coin !', 'Woohoo!': 'Youpi !',
+    'Too hot!': 'Trop chaud !', 'Ribbit!': 'Coâ !', 'Blub': 'Bloup', 'Pop!': 'Paf !', 'Pfffff!': 'Pfffff !',
+  },
+  ja: {
+    'Achoo!': 'ハクション!', 'Mooo!': 'モー!', 'Baa!': 'メェー!', 'Quack!': 'ガーガー!', 'Woohoo!': 'ヤッホー!',
+    'Too hot!': '暑い!', 'Ribbit!': 'ケロケロ!', 'Blub': 'ブクブク', 'Pop!': 'パン!', 'Pfffff!': 'プシュー!',
+  },
+};
 /** Speech bubble sprite, e.g. a sneeze. */
 function bubbleSprite(text) {
   const tex = canvasTex(256, 128, (g, w, h) => {
@@ -6011,6 +6022,8 @@ function bubbleSprite(text) {
     g.fill();
     g.fillStyle = '#0B1017';
     g.font = '800 46px Roboto, Arial, sans-serif';
+    const tw = g.measureText(text).width;
+    if (tw > 200) g.font = `800 ${Math.floor(46 * 200 / tw)}px Roboto, Arial, sans-serif`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.fillText(text, w / 2, h / 2 - 8);
@@ -6098,7 +6111,10 @@ class BikeScene3D {
       this.content.add(m);
       return m;
     });
-    this.sneeze = { de: bubbleSprite('Hatschi!'), en: bubbleSprite('Achoo!') };
+    this.sneeze = {
+      de: bubbleSprite('Hatschi!'), en: bubbleSprite('Achoo!'),
+      fr: bubbleSprite(SOUNDS.fr['Achoo!']), ja: bubbleSprite(SOUNDS.ja['Achoo!']),
+    };
     Object.values(this.sneeze).forEach((s) => { s.visible = false; s.scale.set(40, 20, 1); this.content.add(s); });
     this.bird = new Bird3D();
     this.bird.root.visible = false;
@@ -6472,9 +6488,8 @@ class BikeScene3D {
     this.icicle.visible = icicle > 0.02;
     this.icicle.scale.set(0.5 + 0.7 * icicle, 12 * icicle + 0.01, 0.5 + 0.7 * icicle);
     this._iceStep(dt, gag === 'cold');
-    const sn = this.sneeze[this.lang === 'de' ? 'de' : 'en'];
-    const other = this.sneeze[this.lang === 'de' ? 'en' : 'de'];
-    other.visible = false;
+    const sn = this.sneeze[this.lang] || this.sneeze.en;
+    Object.values(this.sneeze).forEach((s) => { s.visible = false; });
     sn.visible = gag === 'cold' && gt > 6.1 && gt < 7.5;
     if (sn.visible) sn.position.set(head[0] + 24, -(head[1] - 16), 10);
 
@@ -10278,7 +10293,7 @@ function shades(g, x, y, d, r) {
 /** Speech bubble in the language of the card. */
 function sayer(scene) {
   return (de, en, lang, p, size = 34) => {
-    const text = lang === 'de' ? de : en;
+    const text = lang === 'de' ? de : SOUNDS[lang]?.[en] || en;
     const key = text;
     if (!scene.said) scene.said = new Map();
     if (!scene.said.has(key)) {
@@ -12307,6 +12322,7 @@ const WINDOW_END = 18;
  * ------------------------------------------------------------------ */
 const I18N = {
   en: {
+    cardDescription: 'Shows whether the weather is suitable for an activity (cycling, running, walking, boating, sailing, football, grilling) today or tomorrow, based on the Open-Meteo/DWD forecast.',
     loading: 'Loading…',
     noData: 'No data',
     source: 'DWD via Open-Meteo',
@@ -12355,6 +12371,7 @@ const I18N = {
     demo_cold: 'Frost', demo_snow: 'Snow', demo_heat: 'Heat', demo_calm: 'Calm',
   },
   de: {
+    cardDescription: 'Zeigt, ob das Wetter heute oder morgen für eine Aktivität passt (Radfahren, Laufen, Spazieren, Bootfahren, Segeln, Fußball, Grillen), auf Basis der Vorhersage von Open-Meteo/DWD.',
     loading: 'Wird geladen…',
     noData: 'Keine Daten',
     source: 'DWD via Open-Meteo',
@@ -12402,6 +12419,116 @@ const I18N = {
     demo_sunny: 'Sonnig', demo_showers: 'Schauer', demo_storm: 'Sturm', demo_rain: 'Dauerregen',
     demo_cold: 'Frost', demo_snow: 'Schnee', demo_heat: 'Hitze', demo_calm: 'Flaute',
   },
+  fr: {
+    cardDescription: 'Indique si la météo convient aujourd’hui ou demain à une activité (vélo, course, promenade, bateau, voile, football, barbecue), selon les prévisions Open-Meteo/DWD.',
+    loading: 'Chargement…',
+    noData: 'Aucune donnée',
+    source: 'DWD via Open-Meteo',
+    today: 'Aujourd’hui',
+    tomorrow: 'Demain',
+    rainLabel: 'Pluie',
+    windLabel: 'Vent',
+    tempLabel: 'Température',
+    statusGo: 'Oui, c’est parti !',
+    statusMaybe: 'Possible avec réserve',
+    statusNogo: 'Plutôt pas',
+    pre_max: 'max',
+    pre_min: 'min',
+    pre_avg: 'moy',
+    ideal: 'idéal',
+    editorActivity: 'Activité',
+    editorLat: 'Latitude',
+    editorLon: 'Longitude',
+    editorTitle: 'Titre',
+    editorTitleHint: 'Facultatif, par défaut : {title}',
+    sectionRain: 'Pluie',
+    editorRainProbMax: 'Probabilité de pluie max. idéale (%)',
+    editorRainProbTolerance: 'Tolérance (%)',
+    editorRainAmountMax: 'Quantité de pluie max. idéale (mm)',
+    editorRainAmountTolerance: 'Tolérance (mm)',
+    sectionWind: 'Vent',
+    editorWindMax: 'Vitesse du vent max. idéale (km/h)',
+    editorWindMinRange: 'Vitesse du vent min. idéale (km/h)',
+    editorWindMaxRange: 'Vitesse du vent max. idéale (km/h)',
+    editorWindTolerance: 'Tolérance (km/h)',
+    windRangeHint: 'Cette activité utilise une plage de vent (un peu de vent est souhaitable) au lieu d’un simple maximum.',
+    sectionTemp: 'Température',
+    editorTempMin: 'Température min. idéale (°C)',
+    editorTempMax: 'Température max. idéale (°C)',
+    editorTempTolerance: 'Tolérance (°C)',
+    sectionLook: 'Affichage',
+    editorHeight: 'Hauteur de la carte (px)',
+    editorHeightHint: 'Vide = automatique (suit le tableau de bord, sinon 230 px). De 100 à 800.',
+    sectionDemo: 'Démo',
+    editorDemo: 'Mode démo (météo d’exemple)',
+    editorDemoHint: 'Montre toutes les scènes : la météo change toute seule, aucune donnée réelle n’est chargée.',
+    editorDemoInterval: 'Changer la météo toutes les (secondes)',
+    demo: 'Démo',
+    demoNote: 'Météo d’exemple, pas de données réelles',
+    demo_sunny: 'Ensoleillé',
+    demo_showers: 'Averses',
+    demo_storm: 'Tempête',
+    demo_rain: 'Forte pluie',
+    demo_cold: 'Gel',
+    demo_snow: 'Neige',
+    demo_heat: 'Canicule',
+    demo_calm: 'Calme',
+  },
+  ja: {
+    cardDescription: '今日または明日の天気がアクティビティ(サイクリング、ランニング、散歩、ボート、セーリング、サッカー、バーベキュー)に適しているかを、Open-Meteo/DWDの予報から表示します。',
+    loading: '読み込み中…',
+    noData: 'データなし',
+    source: 'DWD via Open-Meteo',
+    today: '今日',
+    tomorrow: '明日',
+    rainLabel: '雨',
+    windLabel: '風',
+    tempLabel: '気温',
+    statusGo: 'はい、行こう!',
+    statusMaybe: '条件付きで可能',
+    statusNogo: 'やめておこう',
+    pre_max: '最大',
+    pre_min: '最小',
+    pre_avg: '平均',
+    ideal: '理想',
+    editorActivity: 'アクティビティ',
+    editorLat: '緯度',
+    editorLon: '経度',
+    editorTitle: 'タイトル',
+    editorTitleHint: '任意、既定値: {title}',
+    sectionRain: '雨',
+    editorRainProbMax: '理想の最大降水確率(%)',
+    editorRainProbTolerance: '許容範囲(%)',
+    editorRainAmountMax: '理想の最大降水量(mm)',
+    editorRainAmountTolerance: '許容範囲(mm)',
+    sectionWind: '風',
+    editorWindMax: '理想の最大風速(km/h)',
+    editorWindMinRange: '理想の最小風速(km/h)',
+    editorWindMaxRange: '理想の最大風速(km/h)',
+    editorWindTolerance: '許容範囲(km/h)',
+    windRangeHint: 'このアクティビティは単純な最大値ではなく風速の範囲を使用します(ある程度の風が望ましい)。',
+    sectionTemp: '気温',
+    editorTempMin: '理想の最低気温(°C)',
+    editorTempMax: '理想の最高気温(°C)',
+    editorTempTolerance: '許容範囲(°C)',
+    sectionLook: '表示',
+    editorHeight: 'カードの高さ(px)',
+    editorHeightHint: '空 = 自動(ダッシュボードに従い、それ以外は230 px)。100～800。',
+    sectionDemo: 'デモ',
+    editorDemo: 'デモモード(サンプル天気)',
+    editorDemoHint: 'すべてのシーンを表示します。天気は自動的に変わり、実際のデータは読み込まれません。',
+    editorDemoInterval: '天気の切り替え間隔(秒)',
+    demo: 'デモ',
+    demoNote: 'サンプル天気、実際のデータではありません',
+    demo_sunny: '晴れ',
+    demo_showers: 'にわか雨',
+    demo_storm: '嵐',
+    demo_rain: '大雨',
+    demo_cold: '霜',
+    demo_snow: '雪',
+    demo_heat: '猛暑',
+    demo_calm: '無風',
+  },
 };
 
 const ACTIVITY_I18N = {
@@ -12422,6 +12549,24 @@ const ACTIVITY_I18N = {
     sailing:  { label: 'Segeln',     question: 'Segeln gehen?' },
     football: { label: 'Fußball',    question: 'Fußball spielen?' },
     bbq:      { label: 'Grillen',    question: 'Grillen?' },
+  },
+  fr: {
+    bike:     { label: 'Vélo',       question: 'Faire du vélo ?' },
+    running:  { label: 'Course',     question: 'Aller courir ?' },
+    walking:  { label: 'Promenade',  question: 'Se promener ?' },
+    boating:  { label: 'Bateau',     question: 'Faire du bateau ?' },
+    sailing:  { label: 'Voile',      question: 'Faire de la voile ?' },
+    football: { label: 'Football',   question: 'Jouer au foot ?' },
+    bbq:      { label: 'Barbecue',   question: 'Faire un barbecue ?' },
+  },
+  ja: {
+    bike:     { label: 'サイクリング', question: '自転車に乗る?' },
+    running:  { label: 'ランニング',   question: '走りに行く?' },
+    walking:  { label: '散歩',         question: '散歩に行く?' },
+    boating:  { label: 'ボート',       question: 'ボートに乗る?' },
+    sailing:  { label: 'セーリング',   question: 'セーリングに行く?' },
+    football: { label: 'サッカー',     question: 'サッカーをする?' },
+    bbq:      { label: 'バーベキュー', question: 'バーベキューする?' },
   },
 };
 
@@ -12496,7 +12641,8 @@ const OVERRIDE_KEYS = [
  * ------------------------------------------------------------------ */
 function lutarymLang(hass) {
   const raw = (hass && hass.language) || (typeof navigator !== 'undefined' ? navigator.language : 'en') || 'en';
-  return raw.toLowerCase().startsWith('de') ? 'de' : 'en';
+  const short = raw.toLowerCase().slice(0, 2);
+  return I18N[short] ? short : 'en';
 }
 
 function t(hass, key, vars) {
@@ -12518,7 +12664,7 @@ const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function numberFormat(hass, digits) {
-  const locale = lutarymLang(hass) === 'de' ? 'de-DE' : 'en-US';
+  const locale = { de: 'de-DE', fr: 'fr-FR', ja: 'ja-JP' }[lutarymLang(hass)] || 'en-US';
   return new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 
@@ -13664,7 +13810,7 @@ const FIGURES = {
       this._iceStep(el, c, gag === 'cold');
       el('sneeze').setAttribute('opacity', gag === 'cold' && gt > 6.1 && gt < 7.5 ? '1' : '0');
       el('sneeze').setAttribute('transform', `translate(${(head[0] + 16).toFixed(2)} ${(head[1] - 14).toFixed(2)})`);
-      el('sneeze-t').textContent = c.lang === 'de' ? 'Hatschi!' : 'Achoo!';
+      el('sneeze-t').textContent = c.lang === 'de' ? 'Hatschi!' : SOUNDS[c.lang]?.['Achoo!'] || 'Achoo!';
 
       // ----- heat: sweat puddle, then water over the head -----
       if (gag === 'hot') {
@@ -16945,6 +17091,6 @@ if (!window.customCards.some((c) => c.type === CARD_TAG)) {
   window.customCards.push({
     type: CARD_TAG,
     name: 'Weather Go by Lutarym',
-    description: 'Shows whether the weather is suitable for an activity (cycling, running, walking, boating, sailing, football, grilling) today or tomorrow, based on the Open-Meteo/DWD forecast.',
+    get description() { return t(document.querySelector('home-assistant')?.hass, 'cardDescription'); },
   });
 }
