@@ -12310,7 +12310,7 @@ return {
 })();
 
 
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const CARD_TAG = 'weather-go-by-lutarym';
 const EDITOR_TAG = 'weather-go-by-lutarym-editor';
 const REFRESH_MS = 30 * 60 * 1000;

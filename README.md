@@ -1,8 +1,10 @@
 # Weather Go by Lutarym
 
+**English** · [Deutsch](README.de.md) · [Français](README.fr.md) · [日本語](README.ja.md)
+
 ![Weather Go](docs/Weather-go.png)
 
-Version 1.7.0
+Version 1.8.0
 
 Lovelace custom card for Home Assistant: is the weather right for your activity today?
 
@@ -122,7 +124,9 @@ You can also set a fixed height in the card's visual editor under **Display**, o
 
 ```yaml
 height: 220   # px, 100 to 800; leave out for automatic
-``` Hover a value to see all details (minimum and maximum).
+```
+
+Hover a value to see all details (minimum and maximum).
 
 ## Demo mode
 
@@ -135,8 +139,8 @@ demo_interval: 20   # seconds between weather changes, 5 to 600
 
 The storm comedy of the cyclist takes about 17 seconds; use an interval of 18 seconds or more to see it in full.
 
-All options are also available in the visual editor. Languages: German and English.
+All options are also available in the visual editor. Languages: German, English, French and Japanese.
 
-## Lizenz
+## License
 
-GNU General Public License v3.0 (GPL-3.0), siehe LICENSE.
+GNU General Public License v3.0 (GPL-3.0), see LICENSE.
